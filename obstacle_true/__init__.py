@@ -25,17 +25,13 @@ def _load_into_sys_modules(mod_name: str, file_path: str):
 
 
 def apply_obstacle_true_patches():
-    """Inject Ours/obstacle_true/{planner,robot,_base_task}.py into envs.* without touching envs/."""
+    """Inject Ours/obstacle_true/_base_task.py into envs._base_task without touching envs/."""
     global _PATCHED
     if _PATCHED:
         return
     _PATCHED = True
 
     importlib.import_module("envs")
-    importlib.import_module("envs.robot")
-
-    _load_into_sys_modules("envs.robot.planner", os.path.join(_DIR, "planner.py"))
-    _load_into_sys_modules("envs.robot.robot", os.path.join(_DIR, "robot.py"))
     _load_into_sys_modules("envs._base_task", os.path.join(_DIR, "_base_task.py"))
 
     # If Ours.custom_dr.true_random_dr was imported BEFORE Ours.obstacle_true,

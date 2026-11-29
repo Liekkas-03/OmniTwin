@@ -131,9 +131,7 @@ class Base_Task(gym.Env):
         self.robot.set_origin_endpose()
         self.load_actors()
 
-        self._s100_clutter_meta = {}  # [S100]
         _s100_actors_before = set(self.scene.get_all_actors())  # [S100]
-        _s100_artics_before = set(self.scene.get_all_articulations())  # [S100]
         if self.cluttered_table:
             self.get_cluttered_table()
 
@@ -146,9 +144,6 @@ class Base_Task(gym.Env):
         self._clutter_entity_set = set(self._s100_clutter_entities)
         self._clutter_contact_step = 0
         self._clutter_contact_log = {}
-        _s100_obs = self._s100_collect_clutter_obstacles(_s100_actors_before, _s100_artics_before) if self.cluttered_table else []  # [S100]
-        if hasattr(self, "robot") and hasattr(self.robot, "update_clutter_obstacles"):  # [S100]
-            self.robot.update_clutter_obstacles(_s100_obs)  # [S100]
 
         if self.eval_mode:
             with open(os.path.join(CONFIGS_PATH, "_eval_step_limit.yml"), "r") as f:
@@ -381,8 +376,6 @@ class Base_Task(gym.Env):
                 continue
             self.cluttered_obj.set_name(f"{obj_name}")
             self.cluttered_objs.append(self.cluttered_obj)
-            if hasattr(self, "_s100_clutter_meta"):  # [S100]
-                self._s100_clutter_meta[getattr(self.cluttered_obj, "actor", self.cluttered_obj)] = (obj_radius, obj_maxz)  # [S100]
             pose = self.cluttered_obj.get_pose().p.tolist()
             pose.append(obj_radius)
             self.size_dict.append(pose)
@@ -394,38 +387,6 @@ class Base_Task(gym.Env):
 
         self.size_dict = None
         self.cluttered_objs = []
-
-    def _s100_collect_clutter_obstacles(self, actors_before, artics_before):  # [S100]
-        table_z = 0.74 + float(getattr(self, "table_z_bias", 0.0))  # [S100]
-        ents = [e for e in self.scene.get_all_actors() if e not in actors_before]  # [S100]
-        for a in self.scene.get_all_articulations():  # [S100]
-            if a not in artics_before:  # [S100]
-                ents.extend([lk.entity for lk in a.get_links()])  # [S100]
-        obs = []  # [S100]
-        for idx, ent in enumerate(ents):  # [S100]
-            p = ent.get_pose()  # [S100]
-            pos = np.asarray(p.p, dtype=float)  # [S100]
-            quat = np.asarray(p.q, dtype=float)  # [S100]
-            if ent in self._s100_clutter_meta:  # [S100]
-                r, zmax = self._s100_clutter_meta[ent]  # [S100]
-            else:  # [S100]
-                r, zmax = (0.04, 0.08)  # [S100]
-                _recs = getattr(self, "record_cluttered_objects", None) or []  # [S100]
-                _cinfo = getattr(self, "cluttered_item_info", None) or {}  # [S100]
-                _ename = ent.get_name()  # [S100]
-                if idx < len(_recs) and _recs[idx].get("object_type") == _ename:  # [S100]
-                    _pm = _cinfo.get(_ename, {}).get("params", {}).get(_recs[idx].get("object_index"), {})  # [S100]
-                    r, zmax = _pm.get("radius", r), _pm.get("z_max", zmax)  # [S100]
-                else:  # [S100]
-                    for _rc in _recs:  # [S100]
-                        if _rc.get("object_type") == _ename:  # [S100]
-                            _pm = _cinfo.get(_ename, {}).get("params", {}).get(_rc.get("object_index"), {})  # [S100]
-                            r, zmax = _pm.get("radius", r), _pm.get("z_max", zmax)  # [S100]
-                            break  # [S100]
-            dims = [max(2.0 * float(r), 0.02), max(2.0 * float(r), 0.02), max(float(zmax), 0.02)]  # [S100]
-            center = [float(pos[0]), float(pos[1]), max(float(pos[2]), table_z + dims[2] * 0.5)]  # [S100]
-            obs.append({"name": f"clutter_{idx}_{ent.get_name()}", "dims": dims, "pose": center + quat.tolist()})  # [S100]
-        return obs  # [S100]
 
     def load_robot(self, **kwags):
         """

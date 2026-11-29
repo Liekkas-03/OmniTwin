@@ -124,30 +124,6 @@ def build_base_args(task_name: str, task_config: str, camera_type: str, cd, CONF
     return run_args
 
 
-def _snapshot_planner_status(task_env):
-    out = {}
-    rob = getattr(task_env, "robot", None)
-    if rob is None:
-        return out
-    for side, attr in (("left", "left_planner"), ("right", "right_planner")):
-        pl = getattr(rob, attr, None)
-        sc = getattr(pl, "status_counts", None)
-        if isinstance(sc, dict):
-            out[side] = dict(sc)
-    return out
-
-
-def _diff_planner_status(before, after):
-    diff = {}
-    for side in ("left", "right"):
-        b = before.get(side, {})
-        a = after.get(side, {})
-        d = {k: a[k] - b.get(k, 0) for k in a if a[k] - b.get(k, 0) > 0}
-        if d:
-            diff[side] = d
-    return diff
-
-
 def run_worker(args):
     if args.obstacle_true:
         import Ours.obstacle_true  # noqa: F401
@@ -158,12 +134,11 @@ def run_worker(args):
     apply_runtime_overrides(args)
 
     import envs._base_task as bt_mod
-    import envs.robot.planner as pl_mod
 
     if args.obstacle_true:
-        assert "/Ours/obstacle_true/planner.py" in pl_mod.__file__, pl_mod.__file__
+        assert "/Ours/obstacle_true/_base_task.py" in bt_mod.__file__, bt_mod.__file__
     else:
-        assert "/envs/robot/planner.py" in pl_mod.__file__, pl_mod.__file__
+        assert "/envs/_base_task.py" in bt_mod.__file__, bt_mod.__file__
 
     orig_get_clutter = bt_mod.Base_Task.get_cluttered_table
 
@@ -218,14 +193,12 @@ def run_worker(args):
                 ra["left_joint_path"] = []
                 ra["right_joint_path"] = []
                 task_env._eval_clutter_entities = []
-                st_before = _snapshot_planner_status(task_env)
                 task_env.setup_demo(now_ep_num=0, seed=seed, **ra)
                 snaps = [
                     (np.array(e.get_pose().p, dtype=float), np.array(e.get_pose().q, dtype=float), e)
                     for e in getattr(task_env, "_eval_clutter_entities", [])
                 ]
                 task_env.play_once()
-                st_diff = _diff_planner_status(st_before, _snapshot_planner_status(task_env))
                 plan_ok = bool(task_env.plan_success)
                 check_ok = bool(task_env.check_success()) if plan_ok else False
                 joints_ok = True
@@ -280,7 +253,6 @@ def run_worker(args):
                     "max_dp_cm": round(max_dp_cm, 2),
                     "max_rot_deg": round(max_rot_deg, 1),
                     "collided_clutters": collided_clutters,
-                    "planner_status": st_diff,
                     "traj_saved": traj_saved,
                     "sec": round(time.time() - t0, 1),
                     "error": "",
@@ -299,7 +271,6 @@ def run_worker(args):
                     "max_dp_cm": 0.0,
                     "max_rot_deg": 0.0,
                     "collided_clutters": [],
-                    "planner_status": {},
                     "traj_saved": False,
                     "sec": round(time.time() - t0, 1),
                     "error": f"{type(ex).__name__}: {ex}",
@@ -485,9 +456,7 @@ def resolve_effective_config(args, tasks, gpus):
 
     eff_act_dist = args.activation_dist
     eff_seeds = args.trajopt_seeds
-    planner_path = os.path.join(
-        REPO_ROOT, "Ours", "obstacle_true", "planner.py"
-    ) if args.obstacle_true else os.path.join(REPO_ROOT, "envs", "robot", "planner.py")
+    planner_path = os.path.join(REPO_ROOT, "envs", "robot", "planner.py")
     if os.path.exists(planner_path):
         ptxt = open(planner_path, "r", encoding="utf-8").read()
         if eff_act_dist is None:
