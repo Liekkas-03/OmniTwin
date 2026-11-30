@@ -5,4 +5,6 @@ __pycache__/
 *.hdf5
 baseline/traj/
 baseline/worker_gpu*
+v1_reach/traj/
+v1_reach/worker_gpu*
 eval_results/

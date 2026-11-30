@@ -615,26 +615,34 @@ class Base_Task(gym.Env):
         self._clutter_contact_step = getattr(self, "_clutter_contact_step", 0) + 1
         step = self._clutter_contact_step
         log = self._clutter_contact_log
+        ignore = ("table", "ground", "wall", "")
         for contact in self.scene.get_contacts():
-            e0, e1 = contact.bodies[0].entity, contact.bodies[1].entity
+            bodies = contact.bodies
+            e0 = bodies[0].entity
+            e1 = bodies[1].entity
+            e0_in = e0 in cset
+            e1_in = e1 in cset
+            if not (e0_in or e1_in):
+                continue
             pairs = []
-            if e0 in cset:
-                pairs.append((e0, e1))
-            if e1 in cset:
-                pairs.append((e1, e0))
+            if e0_in:
+                n1 = e1.name
+                if n1 not in ignore:
+                    pairs.append((e0, n1))
+            if e1_in:
+                n0 = e0.name
+                if n0 not in ignore:
+                    pairs.append((e1, n0))
             if not pairs:
                 continue
-            imp = 0.0
-            for pt in contact.points:
-                v = getattr(pt, "impulse", None)
-                if v is not None:
-                    imp += float(np.linalg.norm(v))
-            if imp <= 1e-6 and len(contact.points) == 0:
+            pts = contact.points
+            if not pts:
                 continue
-            for clut, other in pairs:
-                other_name = getattr(other, "name", "") or other.get_name()
-                if other_name in ("table", "ground", "wall", ""):
-                    continue
+            imp = 0.0
+            for pt in pts:
+                v = pt.impulse
+                imp += (float(v[0]) * float(v[0]) + float(v[1]) * float(v[1]) + float(v[2]) * float(v[2])) ** 0.5
+            for clut, other_name in pairs:
                 rec = log.get(clut)
                 if rec is None:
                     rec = {"first_hitter": other_name, "first_step": step, "hitters": {}}

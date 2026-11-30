@@ -50,9 +50,12 @@ CAMERA_BORDER_MARGIN = 0.04  # keep target objects at least 4% inside image bord
 ARM_LEFT_SHOULDER_XY = (-0.297, -0.420)
 ARM_RIGHT_SHOULDER_XY = (0.306, -0.419)
 ARM_REACH_R_MIN = 0.14
-ARM_REACH_R_MAX = 0.56
+ARM_REACH_R_MAX = 0.50
 ARM_WORKSPACE_X_LIM = (-0.32, 0.32)
-ARM_WORKSPACE_Y_LIM = (-0.22, 0.14)
+ARM_WORKSPACE_Y_LIM = (-0.22, 0.05)
+ARM_CENTER_TIGHT_X_LIM = (-0.06, 0.06)
+ARM_CENTER_WIDE_X_LIM = (-0.15, 0.15)
+REAR_OBJECT_HANDLE_OFFSET_Y = 0.18
 
 _CAMERA_CONFIG_CACHE = None
 
@@ -138,44 +141,134 @@ def _actor_in_camera_view(aabb, z_span, frustum, border_margin: float = CAMERA_B
     return all(_point_in_camera_view(p, frustum, border_margin=border_margin) for p in check_pts)
 
 
-def _point_in_arm_workspace(x: float, y: float) -> bool:
-    """Return True iff tabletop point (x, y) lies inside Aloha dual-arm reachable workspace."""
-    if not (ARM_WORKSPACE_X_LIM[0] <= x <= ARM_WORKSPACE_X_LIM[1]):
+def _parse_lim(lim):
+    if lim is None:
+        return None
+    try:
+        n = len(lim)
+    except TypeError:
+        v = float(lim)
+        return (v, v)
+    if n == 0:
+        return None
+    if n == 1:
+        v = float(lim[0])
+        return (v, v)
+    a, b = float(lim[0]), float(lim[1])
+    return (min(a, b), max(a, b))
+
+
+def _classify_region(xlim, ylim):
+    """Infer side/center x_mode and optional rear-edge y_override from task-specified xlim/ylim."""
+    x_lim = _parse_lim(xlim)
+    if x_lim is None:
+        x_mode = "full"
+    else:
+        lo, hi = x_lim
+        width = hi - lo
+        mid = 0.5 * (lo + hi)
+        if hi <= 0.02 and lo < -0.02:
+            x_mode = "left"
+        elif lo >= -0.02 and hi > 0.02:
+            x_mode = "right"
+        elif width <= 0.12 and abs(mid) <= 0.08:
+            x_mode = "center_tight"
+        elif width <= 0.30 and abs(mid) <= 0.08:
+            x_mode = "center_wide"
+        else:
+            x_mode = "full"
+
+    y_lim = _parse_lim(ylim)
+    y_override = None
+    if y_lim is not None and y_lim[0] >= 0.14:
+        y_lo = max(0.14, y_lim[0] - 0.015)
+        y_hi = min(max(y_lim[1] + 0.015, y_lo + 0.02), TABLE_HALF_Y - 0.12)
+        if y_lo > y_hi:
+            y_hi = y_lo
+        y_override = (y_lo, y_hi)
+
+    return x_mode, y_override
+
+
+def _region_x_bounds(x_mode: str):
+    if x_mode == "left":
+        return (ARM_WORKSPACE_X_LIM[0], -0.02)
+    if x_mode == "right":
+        return (0.02, ARM_WORKSPACE_X_LIM[1])
+    if x_mode == "center_tight":
+        return ARM_CENTER_TIGHT_X_LIM
+    if x_mode == "center_wide":
+        return ARM_CENTER_WIDE_X_LIM
+    return ARM_WORKSPACE_X_LIM
+
+
+def _point_in_arm_workspace(x: float, y: float, x_mode: str = "full", y_override=None) -> bool:
+    """Return True iff tabletop point (x, y) lies inside the required Aloha arm reachable region."""
+    rx_lo, rx_hi = _region_x_bounds(x_mode)
+    if not (rx_lo <= x <= rx_hi):
         return False
-    if not (ARM_WORKSPACE_Y_LIM[0] <= y <= ARM_WORKSPACE_Y_LIM[1]):
-        return False
+    if y_override is not None:
+        if not (y_override[0] <= y <= y_override[1]):
+            return False
+        y_eff = y - REAR_OBJECT_HANDLE_OFFSET_Y
+    else:
+        if not (ARM_WORKSPACE_Y_LIM[0] <= y <= ARM_WORKSPACE_Y_LIM[1]):
+            return False
+        y_eff = y
+
     r_min2 = ARM_REACH_R_MIN * ARM_REACH_R_MIN
     r_max2 = ARM_REACH_R_MAX * ARM_REACH_R_MAX
-    d_left2 = (x - ARM_LEFT_SHOULDER_XY[0]) ** 2 + (y - ARM_LEFT_SHOULDER_XY[1]) ** 2
-    d_right2 = (x - ARM_RIGHT_SHOULDER_XY[0]) ** 2 + (y - ARM_RIGHT_SHOULDER_XY[1]) ** 2
-    return (r_min2 <= d_left2 <= r_max2) or (r_min2 <= d_right2 <= r_max2)
+    d_left2 = (x - ARM_LEFT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_LEFT_SHOULDER_XY[1]) ** 2
+    d_right2 = (x - ARM_RIGHT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_RIGHT_SHOULDER_XY[1]) ** 2
+    left_ok = r_min2 <= d_left2 <= r_max2
+    right_ok = r_min2 <= d_right2 <= r_max2
+    if x_mode == "left":
+        return left_ok
+    if x_mode == "right":
+        return right_ok
+    if x_mode in ("center_tight", "center_wide"):
+        return left_ok and right_ok
+    return left_ok or right_ok
 
 
-def _sample_xy_in_camera_view(task_env, z_val: float, pad_x: float = 0.03, pad_y: float = 0.03):
-    """Sample (x, y) area-uniformly inside (head_camera FOV & dual-arm reachable workspace & tabletop)."""
+def _sample_xy_in_camera_view(
+    task_env,
+    z_val: float,
+    pad_x: float = 0.03,
+    pad_y: float = 0.03,
+    x_mode: str = "full",
+    y_override=None,
+):
+    """Sample (x, y) area-uniformly inside (head_camera FOV & required arm workspace & tabletop)."""
     tx, ty = getattr(task_env, "table_xy_bias", [0.0, 0.0])
     frustum = _get_head_camera_frustum(task_env)
 
-    x_lo = max(-TABLE_HALF_X + tx + pad_x, ARM_WORKSPACE_X_LIM[0])
-    x_hi = min(TABLE_HALF_X + tx - pad_x, ARM_WORKSPACE_X_LIM[1])
-    y_lo = max(-TABLE_HALF_Y + ty + pad_y, ARM_WORKSPACE_Y_LIM[0])
-    y_hi = min(TABLE_HALF_Y + ty - pad_y, ARM_WORKSPACE_Y_LIM[1])
+    rx_lo, rx_hi = _region_x_bounds(x_mode)
+    x_lo = max(-TABLE_HALF_X + tx + pad_x, rx_lo)
+    x_hi = min(TABLE_HALF_X + tx - pad_x, rx_hi)
+    if y_override is not None:
+        y_lo, y_hi = y_override[0], y_override[1]
+    else:
+        y_lo = max(-TABLE_HALF_Y + ty + pad_y, ARM_WORKSPACE_Y_LIM[0])
+        y_hi = min(TABLE_HALF_Y + ty - pad_y, ARM_WORKSPACE_Y_LIM[1])
 
     if x_lo > x_hi:
-        x_lo = x_hi = 0.0
+        x_lo = x_hi = 0.5 * (rx_lo + rx_hi)
     if y_lo > y_hi:
-        y_lo = y_hi = -0.05
+        y_lo = y_hi = -0.08 if y_override is None else y_override[0]
 
     for _ in range(300):
         x = float(np.random.uniform(x_lo, x_hi))
         y = float(np.random.uniform(y_lo, y_hi))
-        if _point_in_arm_workspace(x, y) and _point_in_camera_view(
+        if _point_in_arm_workspace(x, y, x_mode=x_mode, y_override=y_override) and _point_in_camera_view(
             (x, y, z_val), frustum, border_margin=CAMERA_BORDER_MARGIN
         ):
             return x, y
 
-    # Fallback to reachable & visible tabletop center
-    return 0.0, -0.05
+    # Fallback inside the requested region
+    fx = -0.18 if x_mode == "left" else (0.18 if x_mode == "right" else 0.0)
+    fy = 0.5 * (y_override[0] + y_override[1]) if y_override is not None else -0.12
+    return fx, fy
 
 
 def _boxes_overlap_xy(a, b) -> bool:
@@ -200,14 +293,22 @@ def _custom_rand_pose(
     rotate_lim=[0, 0, 0],
     qpos=[1, 0, 0, 0],
 ) -> sapien.Pose:
-    """Override per-task cramped xlim/ylim with true area-uniform sampling inside head_camera FOV."""
+    """Override per-task cramped xlim/ylim while preserving side/center/rear reachability semantics."""
     task_env = _ACTIVE_TASK_ENV
     if task_env is not None and getattr(task_env, "_in_custom_load_actors", False):
         if len(zlim) < 2:
             z_sample = float(zlim[0])
         else:
             z_sample = float(np.random.uniform(zlim[0], zlim[1]))
-        x, y = _sample_xy_in_camera_view(task_env, z_val=z_sample, pad_x=0.03, pad_y=0.03)
+        x_mode, y_override = _classify_region(xlim, ylim)
+        x, y = _sample_xy_in_camera_view(
+            task_env,
+            z_val=z_sample,
+            pad_x=0.03,
+            pad_y=0.03,
+            x_mode=x_mode,
+            y_override=y_override,
+        )
         pose = _ORIG_RAND_POSE(
             xlim=[x, x],
             ylim=[y, y],
@@ -219,7 +320,9 @@ def _custom_rand_pose(
         )
         if not hasattr(task_env, "_custom_rand_pose_xys"):
             task_env._custom_rand_pose_xys = []
-        task_env._custom_rand_pose_xys.append((float(pose.p[0]), float(pose.p[1])))
+        task_env._custom_rand_pose_xys.append(
+            (float(pose.p[0]), float(pose.p[1]), x_mode, y_override)
+        )
         return pose
 
     return _ORIG_RAND_POSE(
@@ -233,11 +336,12 @@ def _custom_rand_pose(
     )
 
 
-def _was_sampled_by_custom_rand_pose(task_env, x: float, y: float) -> bool:
-    for rx, ry in getattr(task_env, "_custom_rand_pose_xys", []):
+def _find_rand_pose_record(task_env, x: float, y: float):
+    for rec in reversed(getattr(task_env, "_custom_rand_pose_xys", [])):
+        rx, ry, x_mode, y_override = rec
         if abs(rx - x) < 1e-4 and abs(ry - y) < 1e-4:
-            return True
-    return False
+            return True, x_mode, y_override
+    return False, "full", None
 
 
 def _wrap_creator(fn_name: str, orig_fn):
@@ -256,6 +360,19 @@ def _wrap_creator(fn_name: str, orig_fn):
         if task_env is None or not getattr(task_env, "_in_custom_load_actors", False):
             return actor
 
+        cur_p = actor.get_pose().p
+        came_from_rand_pose, x_mode, y_override = _find_rand_pose_record(
+            task_env, float(cur_p[0]), float(cur_p[1])
+        )
+
+        # Preserve fixed-pose static environment actors (e.g. floor dustbin z~0, fixed shoe-box / target mat z~0.60-0.75)
+        if bool(kwargs.get("is_static", False)) and not came_from_rand_pose:
+            if float(cur_p[2]) >= 0.30:
+                aabb, _, _, (z_min, z_max) = get_actor_world_xy_aabb(actor, padding=0.015)
+                task_env._custom_target_actors.append(actor)
+                task_env._custom_target_records.append((aabb, (z_min, z_max)))
+            return actor
+
         tx, ty = getattr(task_env, "table_xy_bias", [0.0, 0.0])
         frustum = _get_head_camera_frustum(task_env)
         padding = 0.015
@@ -263,19 +380,27 @@ def _wrap_creator(fn_name: str, orig_fn):
         hx = 0.5 * (aabb[2] - aabb[0])
         hy = 0.5 * (aabb[3] - aabb[1])
 
-        min_x = max(-TABLE_HALF_X + tx + hx, ARM_WORKSPACE_X_LIM[0])
-        max_x = min(TABLE_HALF_X + tx - hx, ARM_WORKSPACE_X_LIM[1])
-        min_y = max(-TABLE_HALF_Y + ty + hy, ARM_WORKSPACE_Y_LIM[0])
-        max_y = min(TABLE_HALF_Y + ty - hy, ARM_WORKSPACE_Y_LIM[1])
+        rx_lo, rx_hi = _region_x_bounds(x_mode)
+        min_x = max(-TABLE_HALF_X + tx + hx, rx_lo)
+        max_x = min(TABLE_HALF_X + tx - hx, rx_hi)
+        if y_override is not None:
+            min_y, max_y = y_override[0], y_override[1]
+        else:
+            min_y = max(-TABLE_HALF_Y + ty + hy, ARM_WORKSPACE_Y_LIM[0])
+            max_y = min(TABLE_HALF_Y + ty - hy, ARM_WORKSPACE_Y_LIM[1])
 
         def _is_valid(cand_aabb, cand_z_span, border_margin=CAMERA_BORDER_MARGIN):
             if cand_aabb[0] < -TABLE_HALF_X + tx or cand_aabb[2] > TABLE_HALF_X + tx:
                 return False
-            if cand_aabb[1] < -TABLE_HALF_Y + ty or cand_aabb[3] > TABLE_HALF_Y + ty:
-                return False
             cand_cx = 0.5 * (cand_aabb[0] + cand_aabb[2])
             cand_cy = 0.5 * (cand_aabb[1] + cand_aabb[3])
-            if not _point_in_arm_workspace(cand_cx, cand_cy):
+            if y_override is not None:
+                if cand_aabb[1] < -TABLE_HALF_Y + ty or cand_cy > TABLE_HALF_Y + ty:
+                    return False
+            else:
+                if cand_aabb[1] < -TABLE_HALF_Y + ty or cand_aabb[3] > TABLE_HALF_Y + ty:
+                    return False
+            if not _point_in_arm_workspace(cand_cx, cand_cy, x_mode=x_mode, y_override=y_override):
                 return False
             if not _actor_in_camera_view(cand_aabb, cand_z_span, frustum, border_margin=border_margin):
                 return False
@@ -286,37 +411,72 @@ def _wrap_creator(fn_name: str, orig_fn):
                         return False
             return True
 
-        cur_p = actor.get_pose().p
-        came_from_rand_pose = _was_sampled_by_custom_rand_pose(
-            task_env, float(cur_p[0]), float(cur_p[1])
-        )
         need_resample = (not came_from_rand_pose) or (not _is_valid(aabb, (z_min, z_max)))
 
-        if need_resample and min_x <= max_x and min_y <= max_y:
-            dx_off = cx - float(cur_p[0])
-            dy_off = cy - float(cur_p[1])
+        def _no_target_overlap(cand_aabb, cand_z_span):
+            for prev_box, prev_z in task_env._custom_target_records:
+                if cand_z_span[1] > prev_z[0] + 0.005 and prev_z[1] > cand_z_span[0] + 0.005:
+                    if _boxes_overlap_xy(cand_aabb, prev_box):
+                        return False
+            return True
+
+        if need_resample:
+            orig_x, orig_y = float(cur_p[0]), float(cur_p[1])
+            dx_off = cx - orig_x
+            dy_off = cy - orig_y
             placed = False
-            for _ in range(300):
-                nx = float(np.random.uniform(min_x, max_x)) - dx_off
-                ny = float(np.random.uniform(min_y, max_y)) - dy_off
-                _set_actor_xy(actor, nx, ny)
-                cand_aabb, _, _, cand_z = get_actor_world_xy_aabb(actor, padding=padding)
-                if _is_valid(cand_aabb, cand_z):
-                    aabb = cand_aabb
-                    z_min, z_max = cand_z
-                    placed = True
-                    break
-            # Relax border margin slightly for very large actors if 300 tries didn't fit
-            if not placed:
-                for _ in range(150):
+            if min_x <= max_x and min_y <= max_y:
+                for _ in range(300):
                     nx = float(np.random.uniform(min_x, max_x)) - dx_off
                     ny = float(np.random.uniform(min_y, max_y)) - dy_off
                     _set_actor_xy(actor, nx, ny)
                     cand_aabb, _, _, cand_z = get_actor_world_xy_aabb(actor, padding=padding)
-                    if _is_valid(cand_aabb, cand_z, border_margin=0.0):
+                    if _is_valid(cand_aabb, cand_z):
                         aabb = cand_aabb
                         z_min, z_max = cand_z
+                        placed = True
                         break
+                # Relax border margin slightly for very large actors if 300 tries didn't fit
+                if not placed:
+                    for _ in range(150):
+                        nx = float(np.random.uniform(min_x, max_x)) - dx_off
+                        ny = float(np.random.uniform(min_y, max_y)) - dy_off
+                        _set_actor_xy(actor, nx, ny)
+                        cand_aabb, _, _, cand_z = get_actor_world_xy_aabb(actor, padding=padding)
+                        if _is_valid(cand_aabb, cand_z, border_margin=0.0):
+                            aabb = cand_aabb
+                            z_min, z_max = cand_z
+                            placed = True
+                            break
+            # Safety fallback: widen x slightly within tabletop/camera but NEVER leave overlapping another target
+            if not placed:
+                fb_x_lo = max(-TABLE_HALF_X + tx + hx, ARM_WORKSPACE_X_LIM[0])
+                fb_x_hi = min(TABLE_HALF_X + tx - hx, ARM_WORKSPACE_X_LIM[1])
+                fb_y_lo = min_y if min_y <= max_y else ARM_WORKSPACE_Y_LIM[0]
+                fb_y_hi = max_y if min_y <= max_y else ARM_WORKSPACE_Y_LIM[1]
+                if x_mode == "left":
+                    fb_x_hi = min(fb_x_hi, 0.05)
+                elif x_mode == "right":
+                    fb_x_lo = max(fb_x_lo, -0.05)
+                if fb_x_lo <= fb_x_hi and fb_y_lo <= fb_y_hi:
+                    for _ in range(250):
+                        nx = float(np.random.uniform(fb_x_lo, fb_x_hi)) - dx_off
+                        ny = float(np.random.uniform(fb_y_lo, fb_y_hi)) - dy_off
+                        _set_actor_xy(actor, nx, ny)
+                        cand_aabb, _, _, cand_z = get_actor_world_xy_aabb(actor, padding=padding)
+                        if _no_target_overlap(cand_aabb, cand_z) and _point_in_arm_workspace(
+                            0.5 * (cand_aabb[0] + cand_aabb[2]),
+                            0.5 * (cand_aabb[1] + cand_aabb[3]),
+                            x_mode="full",
+                            y_override=y_override,
+                        ):
+                            aabb = cand_aabb
+                            z_min, z_max = cand_z
+                            placed = True
+                            break
+            if not placed:
+                _set_actor_xy(actor, orig_x, orig_y)
+                aabb, _, _, (z_min, z_max) = get_actor_world_xy_aabb(actor, padding=padding)
 
         task_env._custom_target_actors.append(actor)
         task_env._custom_target_records.append((aabb, (z_min, z_max)))
