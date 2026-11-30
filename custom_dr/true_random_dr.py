@@ -477,6 +477,14 @@ def _wrap_creator(fn_name: str, orig_fn):
             if not placed:
                 _set_actor_xy(actor, orig_x, orig_y)
                 aabb, _, _, (z_min, z_max) = get_actor_world_xy_aabb(actor, padding=padding)
+            else:
+                # Keep caller's sapien.Pose object in sync when actor was shifted (e.g. dump_bin_bigbin garbage spheres)
+                new_p = actor.get_pose().p
+                pose_arg = kwargs.get("pose")
+                if pose_arg is None and len(args) > 1 and isinstance(args[1], sapien.Pose):
+                    pose_arg = args[1]
+                if isinstance(pose_arg, sapien.Pose):
+                    pose_arg.set_p([float(new_p[0]), float(new_p[1]), float(pose_arg.p[2])])
 
         task_env._custom_target_actors.append(actor)
         task_env._custom_target_records.append((aabb, (z_min, z_max)))

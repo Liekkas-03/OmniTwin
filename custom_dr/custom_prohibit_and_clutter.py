@@ -296,10 +296,17 @@ def custom_get_cluttered_table(
 ):
     """Place cluttered objects truly randomly anywhere outside individual target objects' boxes."""
     task_env.record_cluttered_objects = []
+    task_env._clutter_entity_meta = {}
     rebuild_per_object_prohibit_areas(task_env, padding=0.04)
 
-    xlim = [xlim[0] + task_env.table_xy_bias[0], xlim[1] + task_env.table_xy_bias[0]]
-    ylim = [ylim[0] + task_env.table_xy_bias[1], ylim[1] + task_env.table_xy_bias[1]]
+    xlim_eff = [xlim[0] + task_env.table_xy_bias[0], xlim[1] + task_env.table_xy_bias[0]]
+    ylim_eff = [ylim[0] + task_env.table_xy_bias[1], ylim[1] + task_env.table_xy_bias[1]]
+    task_env._last_clutter_spawn_cfg = {
+        "xlim": xlim_eff,
+        "ylim": ylim_eff,
+        "zlim": list(zlim),
+        "target_size_dict": [list(row) for row in task_env.size_dict],
+    }
 
     if np.random.rand() < task_env.clean_background_rate:
         task_env.size_dict = None
@@ -314,11 +321,26 @@ def custom_get_cluttered_table(
         task_objects_list.append(actor_name)
     task_env.obj_names, task_env.cluttered_item_info = get_available_cluttered_objects(task_objects_list)
 
-    success_count = 0
-    max_try = 50
-    trys = 0
+    success_count = _spawn_clutter_batch(
+        task_env,
+        count=cluttered_numbers,
+        xlim=xlim_eff,
+        ylim=ylim_eff,
+        zlim=zlim,
+        max_try=50,
+    )
 
-    while success_count < cluttered_numbers and trys < max_try:
+    if success_count < cluttered_numbers:
+        print(f"Warning: Only {success_count} cluttered objects are placed on the table.")
+
+    task_env.size_dict = None
+    task_env.cluttered_objs = []
+
+
+def _spawn_clutter_batch(task_env, count: int, xlim, ylim, zlim, max_try: int = 50) -> int:
+    success_count = 0
+    trys = 0
+    while success_count < count and trys < max_try:
         obj = np.random.randint(len(task_env.obj_names))
         obj_name = task_env.obj_names[obj]
         obj_idx = np.random.randint(len(task_env.cluttered_item_info[obj_name]["ids"]))
@@ -353,10 +375,41 @@ def custom_get_cluttered_table(
         pose.append(obj_radius)
         task_env.size_dict.append(pose)
         success_count += 1
-        task_env.record_cluttered_objects.append({"object_type": obj_name, "object_index": obj_idx})
+        rec = {"object_type": obj_name, "object_index": obj_idx}
+        task_env.record_cluttered_objects.append(rec)
+        ent = getattr(task_env.cluttered_obj, "actor", task_env.cluttered_obj)
+        if not hasattr(task_env, "_clutter_entity_meta"):
+            task_env._clutter_entity_meta = {}
+        task_env._clutter_entity_meta[ent] = {"radius": float(obj_radius), "record": rec}
+    return success_count
 
-    if success_count < cluttered_numbers:
-        print(f"Warning: Only {success_count} cluttered objects are placed on the table.")
 
+def spawn_additional_cluttered_objects(task_env, count: int, surviving_clutter_entities) -> int:
+    """Refill `count` replacement clutter objects avoiding targets and all surviving clutter."""
+    if count <= 0:
+        return 0
+    cfg = getattr(task_env, "_last_clutter_spawn_cfg", None)
+    if not cfg or not getattr(task_env, "obj_names", None):
+        return 0
+    meta = getattr(task_env, "_clutter_entity_meta", {}) or {}
+    size_dict = [list(row) for row in cfg.get("target_size_dict", [])]
+    for ent in surviving_clutter_entities:
+        try:
+            p = ent.get_pose().p
+            r = meta.get(ent, {}).get("radius", 0.08)
+            size_dict.append([float(p[0]), float(p[1]), float(p[2]), float(r)])
+        except Exception:
+            continue
+    task_env.size_dict = size_dict
+    task_env.cluttered_objs = []
+    added = _spawn_clutter_batch(
+        task_env,
+        count=count,
+        xlim=cfg["xlim"],
+        ylim=cfg["ylim"],
+        zlim=cfg["zlim"],
+        max_try=max(30, count * 15),
+    )
     task_env.size_dict = None
     task_env.cluttered_objs = []
+    return added

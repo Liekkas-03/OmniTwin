@@ -7,4 +7,6 @@ baseline/traj/
 baseline/worker_gpu*
 v1_reach/traj/
 v1_reach/worker_gpu*
+v2_stable/traj/
+v2_stable/worker_gpu*
 eval_results/

@@ -135,10 +135,51 @@ class Base_Task(gym.Env):
         if self.cluttered_table:
             self.get_cluttered_table()
 
-        is_stable, unstable_list = self.check_stable()
+        is_stable, unstable_entities = self._check_stable_entities(settle_steps=2000, check_steps=500)
         if not is_stable:
-            raise UnStableError(
-                f'Objects is unstable in seed({kwags.get("seed", 0)}), unstable objects: {", ".join(unstable_list)}')
+            if self.cluttered_table:
+                unstable_targets = [e for e in unstable_entities if e in _s100_actors_before]
+                unstable_clutters = [e for e in unstable_entities if e not in _s100_actors_before]
+            else:
+                unstable_targets = list(unstable_entities)
+                unstable_clutters = []
+
+            if unstable_targets:
+                raise UnStableError(
+                    f'Objects is unstable in seed({kwags.get("seed", 0)}), unstable objects: {", ".join(e.get_name() for e in unstable_entities)}'
+                )
+
+            # Option 1B: only clutter props were unstable -> remove them and refill 1 round
+            removed_cnt = self._remove_clutter_entities(unstable_clutters)
+            surviving = [e for e in self.scene.get_all_actors() if e not in _s100_actors_before]
+            refilled = 0
+            try:
+                from Ours.custom_dr.custom_prohibit_and_clutter import spawn_additional_cluttered_objects
+                refilled = spawn_additional_cluttered_objects(self, removed_cnt, surviving)
+            except Exception:
+                refilled = 0
+
+            settle2 = 1500 if refilled > 0 else 300
+            check2 = 400 if refilled > 0 else 200
+            is_stable2, unstable_entities2 = self._check_stable_entities(settle_steps=settle2, check_steps=check2)
+            if not is_stable2:
+                unstable_targets2 = [e for e in unstable_entities2 if e in _s100_actors_before]
+                unstable_clutters2 = [e for e in unstable_entities2 if e not in _s100_actors_before]
+                if unstable_targets2:
+                    raise UnStableError(
+                        f'Objects is unstable in seed({kwags.get("seed", 0)}), unstable objects: {", ".join(e.get_name() for e in unstable_entities2)}'
+                    )
+                # Drop any refilled clutter that is still unstable and do a quick settle check
+                self._remove_clutter_entities(unstable_clutters2)
+                is_stable3, unstable_entities3 = self._check_stable_entities(settle_steps=300, check_steps=200)
+                if not is_stable3:
+                    unstable_targets3 = [e for e in unstable_entities3 if e in _s100_actors_before]
+                    if unstable_targets3:
+                        raise UnStableError(
+                            f'Objects is unstable in seed({kwags.get("seed", 0)}), unstable objects: {", ".join(e.get_name() for e in unstable_entities3)}'
+                        )
+                    self._remove_clutter_entities([e for e in unstable_entities3 if e not in _s100_actors_before])
+
         self._s100_clutter_entities = [e for e in self.scene.get_all_actors() if e not in _s100_actors_before] if self.cluttered_table else []  # [S100]
         self._clutter_init_poses = [(np.array(e.get_pose().p, dtype=float), np.array(e.get_pose().q, dtype=float), e) for e in self._s100_clutter_entities]
         self._clutter_entity_set = set(self._s100_clutter_entities)
@@ -165,38 +206,65 @@ class Base_Task(gym.Env):
 
         self.stage_success_tag = False
 
-    def check_stable(self):
-        actors_list, actors_pose_list = [], []
-        for actor in self.scene.get_all_actors():
-            actors_list.append(actor)
+    def _remove_clutter_entities(self, entities):
+        removed = 0
+        meta = getattr(self, "_clutter_entity_meta", None) or {}
+        rec_list = getattr(self, "record_cluttered_objects", None)
+        for ent in entities:
+            info = meta.pop(ent, None)
+            if info and isinstance(rec_list, list):
+                rec = info.get("record")
+                if rec in rec_list:
+                    rec_list.remove(rec)
+            did = False
+            try:
+                art_comp = ent.find_component_by_type(sapien.physx.PhysxArticulationLinkComponent)
+                if art_comp is not None:
+                    self.scene.remove_articulation(art_comp.articulation)
+                    did = True
+            except Exception:
+                pass
+            if not did:
+                try:
+                    self.scene.remove_entity(ent)
+                    did = True
+                except Exception:
+                    pass
+            if did:
+                removed += 1
+        return removed
+
+    def _check_stable_entities(self, settle_steps=2000, check_steps=500, tail_window=200):
+        actors_list = list(self.scene.get_all_actors())
+        actors_pose_list = []
 
         def get_sim(p1, p2):
             return np.abs(cal_quat_dis(p1.q, p2.q) * 180)
 
-        is_stable, unstable_list = True, []
+        for _ in range(settle_steps):
+            self.scene.step()
+        for actor in actors_list:
+            actors_pose_list.append([actor.get_pose()])
 
-        def check(times):
-            nonlocal self, is_stable, actors_list, actors_pose_list
-            for _ in range(times):
-                self.scene.step()
-                for idx, actor in enumerate(actors_list):
-                    actors_pose_list[idx].append(actor.get_pose())
-
+        for _ in range(check_steps):
+            self.scene.step()
             for idx, actor in enumerate(actors_list):
-                final_pose = actors_pose_list[idx][-1]
-                for pose in actors_pose_list[idx][-200:]:
-                    if get_sim(final_pose, pose) > 3.0:
-                        is_stable = False
-                        unstable_list.append(actor.get_name())
-                        break
+                actors_pose_list[idx].append(actor.get_pose())
 
         is_stable = True
-        for _ in range(2000):
-            self.scene.step()
+        unstable_entities = []
         for idx, actor in enumerate(actors_list):
-            actors_pose_list.append([actor.get_pose()])
-        check(500)
-        return is_stable, unstable_list
+            final_pose = actors_pose_list[idx][-1]
+            for pose in actors_pose_list[idx][-tail_window:]:
+                if get_sim(final_pose, pose) > 3.0:
+                    is_stable = False
+                    unstable_entities.append(actor)
+                    break
+        return is_stable, unstable_entities
+
+    def check_stable(self):
+        is_stable, unstable_entities = self._check_stable_entities(settle_steps=2000, check_steps=500)
+        return is_stable, [e.get_name() for e in unstable_entities]
 
     def play_once(self):
         pass

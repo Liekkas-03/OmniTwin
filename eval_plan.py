@@ -194,10 +194,16 @@ def run_worker(args):
                 ra["right_joint_path"] = []
                 task_env._eval_clutter_entities = []
                 task_env.setup_demo(now_ep_num=0, seed=seed, **ra)
-                snaps = [
-                    (np.array(e.get_pose().p, dtype=float), np.array(e.get_pose().q, dtype=float), e)
-                    for e in getattr(task_env, "_eval_clutter_entities", [])
-                ]
+                use_task_clutter_api = hasattr(task_env, "check_clutter_no_collision")
+                snaps = []
+                if not use_task_clutter_api:
+                    clut_ents = getattr(task_env, "_s100_clutter_entities", None)
+                    if clut_ents is None:
+                        clut_ents = getattr(task_env, "_eval_clutter_entities", [])
+                    snaps = [
+                        (np.array(e.get_pose().p, dtype=float), np.array(e.get_pose().q, dtype=float), e)
+                        for e in clut_ents
+                    ]
                 task_env.play_once()
                 plan_ok = bool(task_env.plan_success)
                 check_ok = bool(task_env.check_success()) if plan_ok else False
@@ -206,27 +212,37 @@ def run_worker(args):
                     joints_ok, _ = task_env.planned_joints_legal()
                     joints_ok = bool(joints_ok)
 
-                max_dp_cm, max_rot_deg = 0.0, 0.0
-                collided_clutters = []
-                for p0, q0, e in snaps:
-                    ep = e.get_pose()
-                    dp = float(np.linalg.norm(np.array(ep.p, dtype=float) - p0)) * 100.0
-                    drot = quat_angle_deg(q0, ep.q)
-                    if dp > max_dp_cm:
-                        max_dp_cm = dp
-                    if drot > max_rot_deg:
-                        max_rot_deg = drot
-                    if dp >= args.max_dp_cm or drot >= args.max_rot_deg:
-                        collided_clutters.append({
-                            "name": e.get_name(),
-                            "dp_cm": round(dp, 2),
-                            "rot_deg": round(drot, 1),
-                        })
-
-                if hasattr(task_env, "get_clutter_collision_details"):
-                    collided_clutters = task_env.get_clutter_collision_details(args.max_dp_cm, args.max_rot_deg)
+                if use_task_clutter_api:
+                    clutter_ok, max_dp_cm, max_rot_deg = task_env.check_clutter_no_collision(
+                        args.max_dp_cm, args.max_rot_deg
+                    )
+                    clutter_ok = bool(clutter_ok)
+                    max_dp_cm = float(max_dp_cm)
+                    max_rot_deg = float(max_rot_deg)
+                    collided_clutters = (
+                        task_env.get_clutter_collision_details(args.max_dp_cm, args.max_rot_deg)
+                        if hasattr(task_env, "get_clutter_collision_details")
+                        else []
+                    )
+                else:
+                    max_dp_cm, max_rot_deg = 0.0, 0.0
+                    collided_clutters = []
+                    for p0, q0, e in snaps:
+                        ep = e.get_pose()
+                        dp = float(np.linalg.norm(np.array(ep.p, dtype=float) - p0)) * 100.0
+                        drot = quat_angle_deg(q0, ep.q)
+                        if dp > max_dp_cm:
+                            max_dp_cm = dp
+                        if drot > max_rot_deg:
+                            max_rot_deg = drot
+                        if dp >= args.max_dp_cm or drot >= args.max_rot_deg:
+                            collided_clutters.append({
+                                "name": e.get_name(),
+                                "dp_cm": round(dp, 2),
+                                "rot_deg": round(drot, 1),
+                            })
+                    clutter_ok = bool(max_dp_cm < args.max_dp_cm and max_rot_deg < args.max_rot_deg)
                 gen_ok = bool(plan_ok and check_ok and joints_ok)
-                clutter_ok = bool(max_dp_cm < args.max_dp_cm and max_rot_deg < args.max_rot_deg)
                 clean = bool(gen_ok and clutter_ok)
 
                 traj_saved = False
