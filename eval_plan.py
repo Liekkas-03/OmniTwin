@@ -130,6 +130,12 @@ def run_worker(args):
     if args.custom_dr:
         import Ours.custom_dr.true_random_dr as trdr
         assert trdr._PATCHED
+    if args.expert_fix:
+        import Ours.expert_fix as efix
+        assert efix.PATCHED_TASKS
+    extract_scene_layout = None
+    if args.record_layout:
+        from Ours.scene_metrics import extract_scene_layout
 
     apply_runtime_overrides(args)
 
@@ -194,6 +200,7 @@ def run_worker(args):
                 ra["right_joint_path"] = []
                 task_env._eval_clutter_entities = []
                 task_env.setup_demo(now_ep_num=0, seed=seed, **ra)
+                scene_layout = extract_scene_layout(task_env) if extract_scene_layout is not None else None
                 use_task_clutter_api = hasattr(task_env, "check_clutter_no_collision")
                 snaps = []
                 if not use_task_clutter_api:
@@ -273,6 +280,8 @@ def run_worker(args):
                     "sec": round(time.time() - t0, 1),
                     "error": "",
                 }
+                if scene_layout is not None and (gen_ok or clean):
+                    rec["layout"] = scene_layout
             except Exception as ex:
                 rec = {
                     "task": task_name,
@@ -498,6 +507,8 @@ def resolve_effective_config(args, tasks, gpus):
         "camera": args.camera,
         "custom_dr": args.custom_dr,
         "obstacle_true": args.obstacle_true,
+        "expert_fix": args.expert_fix,
+        "record_layout": args.record_layout,
         "save_traj": args.save_traj,
         "padding": eff_padding,
         "activation_dist": eff_act_dist,
@@ -576,6 +587,10 @@ def run_master(args):
             cmd.append("--custom_dr")
         if args.obstacle_true:
             cmd.append("--obstacle_true")
+        if args.expert_fix:
+            cmd.append("--expert_fix")
+        if args.record_layout:
+            cmd.append("--record_layout")
         if args.save_traj:
             cmd.extend(["--save_traj", "--_staging_dir", staging_root])
         if args.padding is not None:
@@ -611,11 +626,20 @@ def run_master(args):
 
     rows, total_row = summarize(merged, tasks)
     elapsed_s = round(time.time() - t_all, 1)
+    coverage_clean = None
+    coverage_gen_ok = None
+    if args.record_layout:
+        from Ours.scene_metrics import compute_6_metrics, format_metrics_table
+        coverage_clean = compute_6_metrics(merged, tasks, subset="clean")
+        coverage_gen_ok = compute_6_metrics(merged, tasks, subset="gen_ok")
+
     summary = {
         "config": resolve_effective_config(args, tasks, gpus),
         "elapsed_s": elapsed_s,
         "exit_codes": exit_codes,
         "traj_stats": traj_stats,
+        "coverage_clean": coverage_clean,
+        "coverage_gen_ok": coverage_gen_ok,
         "per_task": rows,
         "total": total_row,
         "results": merged,
@@ -634,6 +658,10 @@ def run_master(args):
             f"{r['other_err']} | {r['pfail']} | {r['chk_fail']} | "
             f"{r['valid_gen_pct']:.1f}% | {r['valid_clean_pct']:.1f}% |"
         )
+    if coverage_clean is not None:
+        print(format_metrics_table(coverage_clean, "6-Metric Scene Coverage (Clean)"))
+        if not args.obstacle_true:
+            print(format_metrics_table(coverage_gen_ok, "6-Metric Scene Coverage (Raw GenOK)"))
 
 
 def parse_args():
@@ -645,6 +673,8 @@ def parse_args():
     ap.add_argument("--camera", type=str, default="Large_D435", help="Camera type override (empty to keep YAML default)")
     ap.add_argument("--custom_dr", action="store_true", help="Enable Ours.custom_dr.true_random_dr")
     ap.add_argument("--obstacle_true", action="store_true", help="Enable Ours.obstacle_true")
+    ap.add_argument("--expert_fix", action="store_true", help="Enable Ours/expert_fix compliant play_once patches")
+    ap.add_argument("--record_layout", action="store_true", help="Record initial target/clutter layout and compute 6-metric scene coverage")
     ap.add_argument("--save_traj", action="store_true", help="Save seed.txt + _traj_data/episode*.pkl (clean) and debug_traj/*.pkl (ColGen/ChkFail/JFail)")
     ap.add_argument("--padding", type=float, default=None, help="Runtime override for custom_dr prohibit padding (m)")
     ap.add_argument("--activation_dist", type=float, default=None, help="Runtime override for cuRobo collision_activation_distance (m)")

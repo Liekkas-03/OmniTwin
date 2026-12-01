@@ -3,10 +3,8 @@ __pycache__/
 *.pkl
 *.mp4
 *.hdf5
-baseline/traj/
-baseline/worker_gpu*
-v1_reach/traj/
-v1_reach/worker_gpu*
-v2_stable/traj/
-v2_stable/worker_gpu*
+50/*/traj/
+50/*/worker_gpu*
+30/*/traj/
+30/*/worker_gpu*
 eval_results/
