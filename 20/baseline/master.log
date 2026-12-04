@@ -1,44 +1,35 @@
-[SUBSET 30] Derived from /data2/cwd/rt_project/RoboTwin/Ours/50/baseline (Top-30 pure-official-expert tasks by (v2_stable.clean desc, v2_stable.valid desc), excluding expert_fix 3 tasks (blocks_ranking_rgb replaces place_bread_basket))
+[ARCHIVE] Top-20 Official Baseline (pure official experts, v3_ast Clean >= 70)
 | Task | Tries | UnStable | Valid | GenOK | Clean | ColGen | JFail | OtherErr | PFAIL | ChkFail | Valid Gen% | Valid Clean% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | beat_block_hammer | 100 | 13 | 87 | 66 | 66 | 0 | 0 | 0 | 12 | 9 | 75.9% | 75.9% |
-| blocks_ranking_rgb | 100 | 10 | 90 | 88 | 76 | 12 | 2 | 0 | 0 | 0 | 97.8% | 84.4% |
-| blocks_ranking_size | 100 | 18 | 82 | 78 | 73 | 5 | 2 | 0 | 1 | 1 | 95.1% | 89.0% |
-| click_alarmclock | 100 | 14 | 86 | 76 | 76 | 0 | 0 | 2 | 4 | 4 | 88.4% | 88.4% |
 | click_bell | 100 | 11 | 89 | 89 | 89 | 0 | 0 | 0 | 0 | 0 | 100.0% | 100.0% |
 | grab_roller | 100 | 13 | 87 | 67 | 67 | 0 | 14 | 2 | 4 | 0 | 77.0% | 77.0% |
 | handover_mic | 100 | 8 | 92 | 73 | 72 | 1 | 0 | 0 | 0 | 19 | 79.3% | 78.3% |
-| move_can_pot | 100 | 14 | 86 | 78 | 77 | 1 | 5 | 0 | 1 | 2 | 90.7% | 89.5% |
 | move_pillbottle_pad | 100 | 16 | 84 | 67 | 67 | 0 | 2 | 0 | 15 | 0 | 79.8% | 79.8% |
 | move_stapler_pad | 100 | 5 | 95 | 83 | 83 | 0 | 0 | 0 | 1 | 11 | 87.4% | 87.4% |
 | open_laptop | 100 | 12 | 88 | 79 | 79 | 0 | 0 | 8 | 1 | 0 | 89.8% | 89.8% |
-| open_microwave | 100 | 10 | 90 | 78 | 77 | 1 | 0 | 11 | 1 | 0 | 86.7% | 85.6% |
-| place_a2b_left | 100 | 7 | 93 | 78 | 78 | 0 | 0 | 10 | 5 | 0 | 83.9% | 83.9% |
-| place_a2b_right | 100 | 14 | 86 | 74 | 72 | 2 | 1 | 6 | 4 | 1 | 86.0% | 83.7% |
 | place_burger_fries | 100 | 11 | 89 | 85 | 84 | 1 | 0 | 0 | 0 | 4 | 95.5% | 94.4% |
 | place_container_plate | 100 | 10 | 90 | 80 | 80 | 0 | 0 | 6 | 4 | 0 | 88.9% | 88.9% |
-| place_dual_shoes | 100 | 15 | 85 | 56 | 54 | 2 | 9 | 0 | 1 | 19 | 65.9% | 63.5% |
 | place_empty_cup | 100 | 13 | 87 | 81 | 79 | 2 | 0 | 0 | 6 | 0 | 93.1% | 90.8% |
 | place_fan | 100 | 19 | 81 | 72 | 72 | 0 | 0 | 1 | 2 | 6 | 88.9% | 88.9% |
 | place_mouse_pad | 100 | 11 | 89 | 76 | 75 | 1 | 11 | 0 | 1 | 1 | 85.4% | 84.3% |
 | place_object_scale | 100 | 20 | 80 | 66 | 65 | 1 | 0 | 0 | 12 | 2 | 82.5% | 81.2% |
 | place_object_stand | 100 | 12 | 88 | 85 | 84 | 1 | 0 | 0 | 3 | 0 | 96.6% | 95.5% |
 | place_phone_stand | 100 | 9 | 91 | 72 | 72 | 0 | 0 | 0 | 0 | 19 | 79.1% | 79.1% |
-| place_shoe | 100 | 8 | 92 | 75 | 75 | 0 | 6 | 0 | 9 | 2 | 81.5% | 81.5% |
 | press_stapler | 100 | 21 | 79 | 68 | 68 | 0 | 7 | 4 | 0 | 0 | 86.1% | 86.1% |
 | rotate_qrcode | 100 | 11 | 89 | 80 | 80 | 0 | 5 | 0 | 0 | 4 | 89.9% | 89.9% |
-| stack_blocks_two | 100 | 11 | 89 | 89 | 84 | 5 | 0 | 0 | 0 | 0 | 100.0% | 94.4% |
 | stack_bowls_three | 100 | 16 | 84 | 46 | 45 | 1 | 3 | 2 | 28 | 5 | 54.8% | 53.6% |
 | stack_bowls_two | 100 | 12 | 88 | 70 | 69 | 1 | 1 | 0 | 14 | 3 | 79.5% | 78.4% |
 | stamp_seal | 100 | 7 | 93 | 61 | 61 | 0 | 1 | 0 | 31 | 0 | 65.6% | 65.6% |
-| TOTAL | 3000 | 371 | 2629 | 2236 | 2199 | 37 | 69 | 52 | 160 | 112 | 85.1% | 83.6% |
+| TOTAL | 2000 | 250 | 1750 | 1466 | 1457 | 9 | 44 | 23 | 134 | 83 | 83.8% | 83.3% |
 
-=== 30-Task Clean Coverage (baseline) (subset=clean, active=30/30, eps=2199, missing_layout=0) ===
+
+=== 6-Metric Scene Coverage (subset=clean, active=20/20, eps=1457, missing_layout=0) ===
 | Metric | Macro Avg |
 |---|---:|
-| 1. Target 5cm Grid Cov (cells / cm^2) | 18.89 (472.4 cm^2) |
-| 2. Target Spatial Entropy (bits) | 3.556 |
-| 3. Target Head-Cam Image Cov (%) | 13.82% |
-| 4. Workzone Clutter 5cm Grid Cov (%) | 51.22% |
-| 5. Nearest Clutter d_min (cm) / <10cm (%) | 11.46 cm / 48.5% |
+| 1. Target 5cm Grid Cov (cells / cm^2) | 20.01 (500.2 cm^2) |
+| 2. Target Spatial Entropy (bits) | 3.701 |
+| 3. Target Head-Cam Image Cov (%) | 15.07% |
+| 4. Workzone Clutter 5cm Grid Cov (%) | 53.84% |
+| 5. Nearest Clutter d_min (cm) / <10cm (%) | 12.61 cm / 34.8% |
 | 6. Front-Tall Clutter (>=10cm, y<0) Ep% / Mean | 0.0% / 0.00 |

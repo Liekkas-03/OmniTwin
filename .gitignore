@@ -8,3 +8,7 @@ __pycache__/
 30/*/traj/
 30/*/worker_gpu*
 eval_results/
+50/*/debug_traj/
+20/*/traj/
+20/*/debug_traj/
+20/*/worker_gpu*
