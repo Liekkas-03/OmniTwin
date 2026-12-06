@@ -46,14 +46,14 @@ _ORIG_CREATORS = {
 DEFAULT_CAMERA_TYPE = "Large_D435"
 CAMERA_BORDER_MARGIN = 0.04
 
-# Aloha-Agilex dual-arm tabletop reachable workspace (derived from URDF shoulder poses & link lengths)
+# Aloha-Agilex dual-arm tabletop reachable workspace (derived from URDF shoulders & cuRobo IK envelope)
+# Top-Down +14cm lift IK limit: ~0.50m; Horizontal forward grasp IK limit: ~0.76m (0.66m with 10cm pre-grasp/lift margin)
 ARM_LEFT_SHOULDER_XY = (-0.297, -0.420)
 ARM_RIGHT_SHOULDER_XY = (0.306, -0.419)
 ARM_REACH_R_MIN = 0.14
-ARM_REACH_R_MAX = 0.50
-ARM_WORKSPACE_X_LIM = (-0.32, 0.32)
-ARM_WORKSPACE_Y_LIM = (-0.22, 0.05)
-ARM_CENTER_X_LIM = (-0.15, 0.15)
+ARM_REACH_R_MAX_TOPDOWN = 0.50
+ARM_REACH_R_MAX_HORIZ = 0.66
+ARM_MIDLINE_MARGIN = 0.02
 BULKY_FIXED_MIN_DEPTH_M = 0.16
 BULKY_FIXED_MIN_HEIGHT_M = 0.15
 
@@ -137,19 +137,65 @@ def _actor_in_camera_view(aabb, z_span, frustum, border_margin: float = CAMERA_B
     return all(_point_in_camera_view(pt, frustum, border_margin=border_margin) for pt in check_pts)
 
 
-def _region_x_bounds(x_mode: str):
+def _camera_near_y(frustum, z_val: float = 0.741, border_margin: float = CAMERA_BORDER_MARGIN) -> float:
+    """Exact near-edge y where the bottom of head_camera frustum intersects plane z=z_val."""
+    C, fwd, _, up, _, tan_y = frustum
+    limit = 1.0 - border_margin
+    d = fwd - limit * tan_y * up
+    if abs(d[2]) < 1e-6:
+        return -TABLE_HALF_Y
+    t = (z_val - C[2]) / d[2]
+    return float(C[1] + t * d[1])
+
+
+def _estimate_actor_reach_rmax(actor) -> float:
+    """Estimate safe shoulder reach R_max from actor's world-space grasp approach vectors.
+
+    In RoboTwin (envs/_base_task.py:get_grasp_pose), gripper +x approach vector in world frame is
+    -contact_matrix[:3, 1]. Vertical top-down grasps (down_comp ~ 1) have IK limit ~0.50m (with +14cm lift),
+    whereas horizontal/angled grasps (down_comp ~ 0) extend up to ~0.76m (capped at 0.66m with 10cm margin).
+    """
+    if not hasattr(actor, "iter_contact_points"):
+        return ARM_REACH_R_MAX_TOPDOWN
+    downs = []
+    try:
+        for _, mat in actor.iter_contact_points("matrix"):
+            arr = np.asarray(mat, dtype=float)
+            if arr.shape == (4, 4):
+                app = -arr[:3, 1]
+                n = float(np.linalg.norm(app))
+                if n > 1e-6:
+                    downs.append(max(0.0, float(-app[2] / n)))
+    except Exception:
+        return ARM_REACH_R_MAX_TOPDOWN
+    if not downs:
+        return ARM_REACH_R_MAX_TOPDOWN
+    down_med = float(np.median(downs))
+    return float(ARM_REACH_R_MAX_HORIZ - (ARM_REACH_R_MAX_HORIZ - ARM_REACH_R_MAX_TOPDOWN) * down_med)
+
+
+def _proposal_xy_bounds(x_mode: str, r_max: float, contact_y_offset: float = 0.0):
+    """Exact mathematical bounding box enclosing F_AST(W_L(r_max), W_R(r_max)) for fast rejection sampling."""
+    lx, ly = ARM_LEFT_SHOULDER_XY
+    rx, ry = ARM_RIGHT_SHOULDER_XY
     if x_mode == "left":
-        return (ARM_WORKSPACE_X_LIM[0], -0.02)
-    if x_mode == "right":
-        return (0.02, ARM_WORKSPACE_X_LIM[1])
-    if x_mode == "center":
-        return ARM_CENTER_X_LIM
-    return ARM_WORKSPACE_X_LIM
+        px_lo, px_hi = lx - r_max, -ARM_MIDLINE_MARGIN
+        py_hi = ly + r_max + contact_y_offset
+    elif x_mode == "right":
+        px_lo, px_hi = ARM_MIDLINE_MARGIN, rx + r_max
+        py_hi = ry + r_max + contact_y_offset
+    elif x_mode == "center":
+        px_lo, px_hi = rx - r_max, lx + r_max
+        py_hi = min(ly, ry) + r_max + contact_y_offset
+    else:
+        px_lo, px_hi = lx - r_max, rx + r_max
+        py_hi = max(ly, ry) + r_max + contact_y_offset
+    return (px_lo, px_hi), (-TABLE_HALF_Y, py_hi)
 
 
-def _arm_reach_flags(x: float, y_eff: float):
+def _arm_reach_flags(x: float, y_eff: float, r_max: float = ARM_REACH_R_MAX_TOPDOWN):
     r_min2 = ARM_REACH_R_MIN * ARM_REACH_R_MIN
-    r_max2 = ARM_REACH_R_MAX * ARM_REACH_R_MAX
+    r_max2 = r_max * r_max
     d_left2 = (x - ARM_LEFT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_LEFT_SHOULDER_XY[1]) ** 2
     d_right2 = (x - ARM_RIGHT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_RIGHT_SHOULDER_XY[1]) ** 2
     return (r_min2 <= d_left2 <= r_max2), (r_min2 <= d_right2 <= r_max2)
@@ -159,18 +205,19 @@ def _point_in_arm_workspace(
     x: float,
     y: float,
     x_mode: str = "full",
+    r_max: float = ARM_REACH_R_MAX_TOPDOWN,
     contact_y_offset: float = 0.0,
-    y_bounds=None,
+    y_min_override=None,
 ) -> bool:
-    rx_lo, rx_hi = _region_x_bounds(x_mode)
-    if not (rx_lo <= x <= rx_hi):
+    if x_mode == "left" and x > -ARM_MIDLINE_MARGIN:
         return False
-    ylo, yhi = y_bounds if y_bounds is not None else ARM_WORKSPACE_Y_LIM
-    if not (ylo <= y <= yhi):
+    if x_mode == "right" and x < ARM_MIDLINE_MARGIN:
+        return False
+    if y_min_override is not None and y < y_min_override:
         return False
     y_eff = y - contact_y_offset
 
-    left_ok, right_ok = _arm_reach_flags(x, y_eff)
+    left_ok, right_ok = _arm_reach_flags(x, y_eff, r_max=r_max)
     if x_mode == "left":
         return left_ok
     if x_mode == "right":
@@ -186,38 +233,32 @@ def _sample_xy_in_camera_view(
     pad_x: float = 0.03,
     pad_y: float = 0.03,
     x_mode: str = "full",
+    r_max: float = ARM_REACH_R_MAX_TOPDOWN,
     contact_y_offset: float = 0.0,
-    x_bounds=None,
-    y_bounds=None,
     max_tries: int = 300,
 ):
     tx, ty = getattr(task_env, "table_xy_bias", [0.0, 0.0])
     frustum = _get_head_camera_frustum(task_env)
-    rx_lo, rx_hi = x_bounds if x_bounds is not None else _region_x_bounds(x_mode)
-    x_lo = max(-TABLE_HALF_X + tx + pad_x, rx_lo)
-    x_hi = min(TABLE_HALF_X + tx - pad_x, rx_hi)
-    if y_bounds is not None:
-        y_lo = max(-TABLE_HALF_Y + ty + pad_y, y_bounds[0])
-        y_hi = min(TABLE_HALF_Y + ty - pad_y, y_bounds[1])
-    else:
-        y_lo = max(-TABLE_HALF_Y + ty + pad_y, ARM_WORKSPACE_Y_LIM[0])
-        y_hi = min(TABLE_HALF_Y + ty - pad_y, ARM_WORKSPACE_Y_LIM[1])
+    (px_lo, px_hi), (py_lo, py_hi) = _proposal_xy_bounds(x_mode, r_max, contact_y_offset=contact_y_offset)
+    cam_y_near = _camera_near_y(frustum, z_val=z_val)
+    x_lo = max(-TABLE_HALF_X + tx + pad_x, px_lo)
+    x_hi = min(TABLE_HALF_X + tx - pad_x, px_hi)
+    y_lo = max(-TABLE_HALF_Y + ty + pad_y, py_lo, cam_y_near)
+    y_hi = min(TABLE_HALF_Y + ty - pad_y, py_hi)
     if x_lo > x_hi:
-        x_lo = x_hi = 0.5 * (rx_lo + rx_hi)
+        x_lo = x_hi = 0.0
     if y_lo > y_hi:
-        y_lo = y_hi = 0.5 * (y_bounds[0] + y_bounds[1]) if y_bounds is not None else -0.08
+        y_lo = y_hi = -0.08
 
     for _ in range(max_tries):
         x = float(np.random.uniform(x_lo, x_hi))
         y = float(np.random.uniform(y_lo, y_hi))
         if _point_in_arm_workspace(
-            x, y, x_mode=x_mode, contact_y_offset=contact_y_offset, y_bounds=(y_lo, y_hi)
+            x, y, x_mode=x_mode, r_max=r_max, contact_y_offset=contact_y_offset
         ) and _point_in_camera_view((x, y, z_val), frustum):
             return x, y
 
-    fx = 0.5 * (x_lo + x_hi)
-    fy = 0.5 * (y_lo + y_hi)
-    return fx, fy
+    return 0.5 * (x_lo + x_hi), 0.5 * (y_lo + y_hi)
 
 
 def _boxes_overlap_xy(a, b) -> bool:
@@ -353,9 +394,9 @@ def _custom_rand_pose(
         return pose
 
     if xlim is None:
-        xlim = list(ARM_WORKSPACE_X_LIM)
+        xlim = [-TABLE_HALF_X + 0.05, TABLE_HALF_X - 0.05]
     if ylim is None:
-        ylim = list(ARM_WORKSPACE_Y_LIM)
+        ylim = [-TABLE_HALF_Y + 0.05, TABLE_HALF_Y - 0.05]
     return _ORIG_RAND_POSE(
         xlim=xlim,
         ylim=ylim,
@@ -426,27 +467,30 @@ def _wrap_creator(fn_name: str, orig_fn):
 
         hx = 0.5 * (aabb[2] - aabb[0])
         hy = 0.5 * (aabb[3] - aabb[1])
-        rx_lo, rx_hi = _region_x_bounds(x_mode)
+        r_max = _estimate_actor_reach_rmax(actor)
+        cam_y_near = _camera_near_y(frustum, z_val=z_min)
         if is_bulky_fixed:
-            # Align bulky fixed appliance front contact face & opening sweep to the same ARM_WORKSPACE bounds
+            # Align bulky fixed appliance front contact face & 90-deg door opening sweep to physical workspace
             width_x = (aabb[2] - aabb[0]) - 2.0 * padding
             contact_y_offset = depth_y
-            min_x = max(-TABLE_HALF_X + tx + hx, ARM_WORKSPACE_X_LIM[0] + hx, rx_lo)
-            max_x = min(TABLE_HALF_X + tx - hx, ARM_WORKSPACE_X_LIM[1] - hx, rx_hi)
-            min_y = max(-TABLE_HALF_Y + ty + hy, ARM_WORKSPACE_Y_LIM[0] + 0.5 * depth_y + width_x)
-            max_y = min(TABLE_HALF_Y + ty - hy, ARM_WORKSPACE_Y_LIM[1] + contact_y_offset)
+            # Door swing pulls back toward robot, so keep front face within conservative top-down reach
+            r_max = min(r_max, ARM_REACH_R_MAX_TOPDOWN)
+            (px_lo, px_hi), (_, py_hi) = _proposal_xy_bounds(x_mode, r_max, contact_y_offset=contact_y_offset)
+            y_min_sweep = max(-TABLE_HALF_Y + ty + hy, cam_y_near + 0.5 * depth_y + width_x)
+            min_x = max(-TABLE_HALF_X + tx + hx, px_lo)
+            max_x = min(TABLE_HALF_X + tx - hx, px_hi)
+            min_y = y_min_sweep
+            max_y = min(TABLE_HALF_Y + ty - hy, py_hi)
             if min_y > max_y:
-                min_y = max_y = min(TABLE_HALF_Y + ty - hy, ARM_WORKSPACE_Y_LIM[1] + contact_y_offset)
-            y_bounds = (min_y, max_y)
-            x_bounds = (min_x, max_x) if min_x <= max_x else (rx_lo, rx_hi)
+                min_y = max_y = min(TABLE_HALF_Y + ty - hy, py_hi)
         else:
             contact_y_offset = 0.0
-            min_x = max(-TABLE_HALF_X + tx + hx, rx_lo)
-            max_x = min(TABLE_HALF_X + tx - hx, rx_hi)
-            min_y = max(-TABLE_HALF_Y + ty + hy, ARM_WORKSPACE_Y_LIM[0])
-            max_y = min(TABLE_HALF_Y + ty - hy, ARM_WORKSPACE_Y_LIM[1])
-            y_bounds = (min_y, max_y)
-            x_bounds = (min_x, max_x)
+            y_min_sweep = None
+            (px_lo, px_hi), (_, py_hi) = _proposal_xy_bounds(x_mode, r_max, contact_y_offset=0.0)
+            min_x = max(-TABLE_HALF_X + tx + hx, px_lo)
+            max_x = min(TABLE_HALF_X + tx - hx, px_hi)
+            min_y = max(-TABLE_HALF_Y + ty + hy, cam_y_near)
+            max_y = min(TABLE_HALF_Y + ty - hy, py_hi)
 
         def _is_valid(cand_aabb, cand_z_span, border_margin=CAMERA_BORDER_MARGIN):
             if cand_aabb[0] < -TABLE_HALF_X + tx or cand_aabb[2] > TABLE_HALF_X + tx:
@@ -456,13 +500,16 @@ def _wrap_creator(fn_name: str, orig_fn):
             if is_bulky_fixed:
                 if cand_aabb[1] < -TABLE_HALF_Y + ty or cand_cy > TABLE_HALF_Y + ty:
                     return False
-                if not (x_bounds[0] <= cand_cx <= x_bounds[1]):
-                    return False
             else:
                 if cand_aabb[1] < -TABLE_HALF_Y + ty or cand_aabb[3] > TABLE_HALF_Y + ty:
                     return False
             if not _point_in_arm_workspace(
-                cand_cx, cand_cy, x_mode=x_mode, contact_y_offset=contact_y_offset, y_bounds=y_bounds
+                cand_cx,
+                cand_cy,
+                x_mode=x_mode,
+                r_max=r_max,
+                contact_y_offset=contact_y_offset,
+                y_min_override=y_min_sweep,
             ):
                 return False
             if not _actor_in_camera_view(cand_aabb, cand_z_span, frustum, border_margin=border_margin):
@@ -511,12 +558,15 @@ def _wrap_creator(fn_name: str, orig_fn):
                             z_min, z_max = cand_z
                             placed = True
                             break
-            # Safety fallback: widen x slightly within tabletop/camera but NEVER leave overlapping another target
+            # Safety fallback: widen x slightly within tabletop/reach envelope but NEVER leave overlapping another target
             if not placed:
-                fb_x_lo = max(-TABLE_HALF_X + tx + hx, ARM_WORKSPACE_X_LIM[0])
-                fb_x_hi = min(TABLE_HALF_X + tx - hx, ARM_WORKSPACE_X_LIM[1])
-                fb_y_lo = min_y if min_y <= max_y else ARM_WORKSPACE_Y_LIM[0]
-                fb_y_hi = max_y if min_y <= max_y else ARM_WORKSPACE_Y_LIM[1]
+                (full_x_lo, full_x_hi), (_, full_y_hi) = _proposal_xy_bounds(
+                    "full", r_max, contact_y_offset=contact_y_offset
+                )
+                fb_x_lo = max(-TABLE_HALF_X + tx + hx, full_x_lo)
+                fb_x_hi = min(TABLE_HALF_X + tx - hx, full_x_hi)
+                fb_y_lo = min_y if min_y <= max_y else max(-TABLE_HALF_Y + ty + hy, cam_y_near)
+                fb_y_hi = max_y if min_y <= max_y else min(TABLE_HALF_Y + ty - hy, full_y_hi)
                 if x_mode == "left":
                     fb_x_hi = min(fb_x_hi, 0.05)
                 elif x_mode == "right":
@@ -527,12 +577,17 @@ def _wrap_creator(fn_name: str, orig_fn):
                         ny = float(np.random.uniform(fb_y_lo, fb_y_hi)) - dy_off
                         _set_actor_xy(actor, nx, ny)
                         cand_aabb, _, _, cand_z = get_actor_world_xy_aabb(actor, padding=padding)
-                        if _no_target_overlap(cand_aabb, cand_z) and _point_in_arm_workspace(
-                            0.5 * (cand_aabb[0] + cand_aabb[2]),
-                            0.5 * (cand_aabb[1] + cand_aabb[3]),
-                            x_mode="full",
-                            contact_y_offset=contact_y_offset,
-                            y_bounds=y_bounds,
+                        if (
+                            _no_target_overlap(cand_aabb, cand_z)
+                            and _point_in_arm_workspace(
+                                0.5 * (cand_aabb[0] + cand_aabb[2]),
+                                0.5 * (cand_aabb[1] + cand_aabb[3]),
+                                x_mode="full",
+                                r_max=r_max,
+                                contact_y_offset=contact_y_offset,
+                                y_min_override=y_min_sweep,
+                            )
+                            and _actor_in_camera_view(cand_aabb, cand_z, frustum, border_margin=0.0)
                         ):
                             aabb = cand_aabb
                             z_min, z_max = cand_z
@@ -633,6 +688,21 @@ def apply_global_patches():
                 self._custom_target_records = []
                 self._custom_rand_pose_records = []
                 self._custom_placed_attr_xy = {}
+                # Clear stale per-episode arm/condition flags on reused task_env instances
+                if hasattr(self, "arm_tag"):
+                    try:
+                        delattr(self, "arm_tag")
+                    except Exception:
+                        pass
+                _graph = get_task_expert_graph(self.__class__)
+                for _reg in (_graph.get("attr_region") or {}).values():
+                    if isinstance(_reg, str) and _reg.startswith("self_cond:"):
+                        _flag = _reg.split(":", 2)[1]
+                        if _flag and hasattr(self, _flag):
+                            try:
+                                delattr(self, _flag)
+                            except Exception:
+                                pass
                 _ACTIVE_TASK_ENV = self
                 try:
                     res = orig_load_actors()

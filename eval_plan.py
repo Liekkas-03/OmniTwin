@@ -473,9 +473,9 @@ def resolve_effective_config(args, tasks, gpus):
             "left_shoulder_xy": list(trdr.ARM_LEFT_SHOULDER_XY),
             "right_shoulder_xy": list(trdr.ARM_RIGHT_SHOULDER_XY),
             "reach_r_min": float(trdr.ARM_REACH_R_MIN),
-            "reach_r_max": float(trdr.ARM_REACH_R_MAX),
-            "x_lim": list(trdr.ARM_WORKSPACE_X_LIM),
-            "y_lim": list(trdr.ARM_WORKSPACE_Y_LIM),
+            "reach_r_max_topdown": float(trdr.ARM_REACH_R_MAX_TOPDOWN),
+            "reach_r_max_horiz": float(trdr.ARM_REACH_R_MAX_HORIZ),
+            "midline_margin": float(trdr.ARM_MIDLINE_MARGIN),
             "camera_border_margin": float(trdr.CAMERA_BORDER_MARGIN),
         }
 

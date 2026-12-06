@@ -640,10 +640,14 @@ def _run_backfill(args):
         import Ours.custom_dr.custom_prohibit_and_clutter as cpac
         aw = cfg.get("arm_workspace") or {}
         if aw:
-            if abs(float(aw.get("reach_r_max", trdr.ARM_REACH_R_MAX)) - float(trdr.ARM_REACH_R_MAX)) > 1e-6 or list(aw.get("y_lim", list(trdr.ARM_WORKSPACE_Y_LIM))) != list(trdr.ARM_WORKSPACE_Y_LIM):
+            cur_td = float(getattr(trdr, "ARM_REACH_R_MAX_TOPDOWN", getattr(trdr, "ARM_REACH_R_MAX", 0.50)))
+            cur_hz = float(getattr(trdr, "ARM_REACH_R_MAX_HORIZ", cur_td))
+            exp_td = float(aw.get("reach_r_max_topdown", aw.get("reach_r_max", cur_td)))
+            exp_hz = float(aw.get("reach_r_max_horiz", exp_td))
+            if abs(exp_td - cur_td) > 1e-6 or abs(exp_hz - cur_hz) > 1e-6:
                 raise RuntimeError(
                     f"Backfill blocked: summary arm_workspace={aw} does not match current custom_dr "
-                    f"(R_MAX={trdr.ARM_REACH_R_MAX}, Y_LIM={trdr.ARM_WORKSPACE_Y_LIM}). "
+                    f"(R_TOPDOWN={cur_td}, R_HORIZ={cur_hz}). "
                     f"Run backfill in an isolated checkout of that exact commit, or pass --force."
                 )
         tot = data.get("total") or {}
