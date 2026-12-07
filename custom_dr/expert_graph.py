@@ -348,6 +348,10 @@ def get_task_expert_graph(task_cls: type) -> Dict[str, Any]:
         "opposite_pairs": [],
         "line_to_attr": {},
         "fixed_base_attrs": set(),
+        "max_lift_z": 0.0,
+        "max_pre_dis": 0.10,
+        "has_in_place_quat": False,
+        "uses_grasp_actor": True,
     }
     try:
         src_lines, start_lineno = inspect.getsourcelines(task_cls)
@@ -413,12 +417,48 @@ def get_task_expert_graph(task_cls: type) -> Dict[str, Any]:
         clean_same = sorted(p for p in same_arm_pairs if p[0] in created_attrs and p[1] in created_attrs)
         clean_opp = sorted(p for p in opposite_pairs if p[0] in created_attrs and p[1] in created_attrs)
 
+        # Extract action-envelope kinematics metadata from play_once & helper methods (zero task priors)
+        max_lift_z = 0.0
+        max_pre_dis = 0.0
+        has_in_place_quat = False
+        uses_grasp_actor = False
+        for m_name, m_node in methods.items():
+            if m_name in ("setup_demo", "load_actors", "check_success"):
+                continue
+            for call in ast.walk(m_node):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                    fn_nm = call.func.attr
+                    if fn_nm == "grasp_actor":
+                        uses_grasp_actor = True
+                        for kw in call.keywords:
+                            if kw.arg == "pre_grasp_dis" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, (int, float)):
+                                max_pre_dis = max(max_pre_dis, float(kw.value.value))
+                    elif fn_nm == "place_actor":
+                        for kw in call.keywords:
+                            if kw.arg == "pre_dis" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, (int, float)):
+                                max_pre_dis = max(max_pre_dis, float(kw.value.value))
+                    elif fn_nm == "get_grasp_pose":
+                        for kw in call.keywords:
+                            if kw.arg == "pre_dis" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, (int, float)):
+                                max_pre_dis = max(max_pre_dis, float(kw.value.value))
+                    elif fn_nm == "move_by_displacement":
+                        for kw in call.keywords:
+                            if kw.arg == "z" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, (int, float)):
+                                if float(kw.value.value) > max_lift_z:
+                                    max_lift_z = float(kw.value.value)
+                            elif kw.arg == "quat" and not (isinstance(kw.value, ast.Constant) and kw.value.value is None):
+                                has_in_place_quat = True
+
         result = {
             "attr_region": attr_region,
             "same_arm_pairs": clean_same,
             "opposite_pairs": clean_opp,
             "line_to_attr": line_to_attr,
             "fixed_base_attrs": fixed_base_attrs,
+            "max_lift_z": float(max_lift_z),
+            "max_pre_dis": float(max_pre_dis if max_pre_dis > 0.0 else 0.10),
+            "has_in_place_quat": bool(has_in_place_quat),
+            "uses_grasp_actor": bool(uses_grasp_actor),
         }
     except Exception:
         pass
