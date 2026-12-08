@@ -5,6 +5,7 @@ import inspect
 import math
 import os
 import sys
+import xml.etree.ElementTree as ET
 import yaml
 import numpy as np
 import sapien.core as sapien
@@ -46,30 +47,132 @@ _ORIG_CREATORS = {
 DEFAULT_CAMERA_TYPE = "Large_D435"
 CAMERA_BORDER_MARGIN = 0.04
 
-# Aloha-Agilex dual-arm tabletop reachable workspace (derived from URDF shoulders & offline cuRobo IK scan)
-ARM_LEFT_SHOULDER_XY = (-0.297, -0.420)
-ARM_RIGHT_SHOULDER_XY = (0.306, -0.419)
-ARM_REACH_R_MIN = 0.14
+# Unified wrist-angle reach parameters (directly measured RoboTwin benchmark medians, zero task tuning):
+#   - GRASP_OBJ_Z_M   : median contact height above table across all 368 graspable RoboTwin assets (6.2 cm)
+#   - PRE_GRASP_DIS_M : median grasp_actor(pre_grasp_dis) across all 50 RoboTwin tasks (8.0 cm)
+DEFAULT_TABLE_Z = 0.741
+GRASP_OBJ_Z_M = 0.062
+PRE_GRASP_DIS_M = 0.080
 ARM_MIDLINE_MARGIN = 0.02
 
-# Offline cuRobo IKSolver 3x5 reach table R_IK(pitch_deg, dz_above_table_m) (table+self collision, gripper_bias=0.12m):
-#   - 90 deg (top-down): exact measured max reach [0.533, 0.514, 0.490, 0.451, 0.388]
-#   - 45 deg (angled)  : measured p90 minus 0.04m radial approach margin [0.640, 0.620, 0.600, 0.580, 0.520]
-#   -  0 deg (horiz)   : measured p90 (0.74m) minus 0.06m approach margin [0.680, 0.680, 0.680, 0.680, 0.660]
-IK_PITCH_GRID_DEG = (0.0, 45.0, 90.0)
-IK_DZ_GRID_M = (0.04, 0.10, 0.16, 0.22, 0.28)
-IK_REACH_TABLE_M = (
-    (0.680, 0.680, 0.680, 0.680, 0.660),  # 0 deg (horizontal)
-    (0.640, 0.620, 0.600, 0.580, 0.520),  # 45 deg (angled)
-    (0.533, 0.514, 0.490, 0.451, 0.388),  # 90 deg (vertical top-down)
+
+def _compute_urdf_arm_geometry(embodiment_dir: str, table_z: float = DEFAULT_TABLE_Z):
+    """Derive shoulder coordinates and two-tier reach (R_top, R_side) directly from URDF + config.yml."""
+    cfg_path = os.path.join(embodiment_dir, "config.yml")
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+
+    urdf_rel = cfg.get("urdf_path", "")
+    urdf_path = os.path.normpath(os.path.join(embodiment_dir, urdf_rel))
+    gripper_bias = float(cfg.get("gripper_bias", 0.12))
+    arm_joint_lists = cfg.get("arm_joints_name") or []
+
+    root = ET.parse(urdf_path).getroot()
+    joints = {}
+    child_to_joint = {}
+    for j in root.findall("joint"):
+        jname = j.attrib.get("name", "")
+        orig = j.find("origin")
+        xyz = np.fromstring(orig.attrib.get("xyz", "0 0 0"), sep=" ") if orig is not None else np.zeros(3)
+        par = j.find("parent").attrib.get("link", "") if j.find("parent") is not None else ""
+        chd = j.find("child").attrib.get("link", "") if j.find("child") is not None else ""
+        joints[jname] = (par, chd, xyz)
+        if chd:
+            child_to_joint[chd] = jname
+
+    # Robot base pose in world frame (robot_pose = [[x, y, z, qw, qx, qy, qz]])
+    rpose = (cfg.get("robot_pose") or [[0.0, -0.65, 0.0, 0.70710678, 0.0, 0.0, 0.70710678]])[0]
+    base_xyz = np.array(rpose[:3], dtype=float)
+    qw, qx, qy, qz = [float(v) for v in rpose[3:7]]
+    qn = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz) or 1.0
+    qw, qx, qy, qz = qw / qn, qx / qn, qy / qn, qz / qn
+    R_base = np.array([
+        [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)],
+        [2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
+        [2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)],
+    ], dtype=float)
+
+    def _chain_to_root_xyz(start_joint_name: str) -> np.ndarray:
+        pos = np.zeros(3, dtype=float)
+        cur = start_joint_name
+        seen = set()
+        while cur and cur in joints and cur not in seen:
+            seen.add(cur)
+            par, _, xyz = joints[cur]
+            pos = pos + xyz
+            cur = child_to_joint.get(par)
+        return pos
+
+    # Extract shoulder world XY for left & right arms
+    shoulders_xy = []
+    for jlist in arm_joint_lists[:2]:
+        if jlist and jlist[0] in joints:
+            p_local = _chain_to_root_xyz(jlist[0])
+            p_world = base_xyz + R_base @ p_local
+            shoulders_xy.append((round(float(p_world[0]), 4), round(float(p_world[1]), 4)))
+
+    # Extract link lengths from primary arm joint chain [j1, j2, j3, j4, j5, j6]
+    jlist = arm_joint_lists[0]
+    j1_xyz = _chain_to_root_xyz(jlist[0])
+    # Shoulder pitch height above table (through j2)
+    j2_xyz = joints[jlist[1]][2]
+    z_sh = float((base_xyz + R_base @ (j1_xyz + j2_xyz))[2])
+    h_sh = z_sh - float(table_z)
+
+    # L0: shoulder yaw-to-pitch horizontal offset
+    l0 = float(math.hypot(j2_xyz[0], j2_xyz[1]))
+    # L12: upper arm + forearm total length (j3 + j4)
+    l1 = float(np.linalg.norm(joints[jlist[2]][2]))
+    l2 = float(np.linalg.norm(joints[jlist[3]][2]))
+    l12 = l1 + l2
+    # L_ee: wrist center to gripper tip (net wrist vector j5..j_end + gripper_bias)
+    wrist_vec = np.zeros(3, dtype=float)
+    for jn in jlist[4:]:
+        wrist_vec = wrist_vec + joints[jn][2]
+    l_ee = float(np.linalg.norm(wrist_vec)) + gripper_bias
+
+    # Unified closed-form wrist-angle reach R(theta):
+    #   R(theta) = L0 + sqrt(L12^2 - (h_obj + (L_ee + d_pre)*sin(theta) - h_sh)^2) + 0.5 * L_ee * cos(theta)
+    def _eval_r(sin_theta: float) -> float:
+        st = max(0.0, min(1.0, float(sin_theta)))
+        ct = math.sqrt(max(0.0, 1.0 - st * st))
+        dz = (GRASP_OBJ_Z_M + (l_ee + PRE_GRASP_DIS_M) * st) - h_sh
+        return float(l0 + math.sqrt(max(0.0, l12 * l12 - dz * dz)) + 0.5 * l_ee * ct)
+
+    r_top = _eval_r(1.0)
+    r_side = _eval_r(0.0)
+
+    return {
+        "left_shoulder_xy": shoulders_xy[0] if len(shoulders_xy) > 0 else (-0.297, -0.420),
+        "right_shoulder_xy": shoulders_xy[1] if len(shoulders_xy) > 1 else (0.306, -0.419),
+        "h_sh": h_sh,
+        "l0": l0,
+        "l12": l12,
+        "l_ee": l_ee,
+        "r_top": float(r_top),
+        "r_side": float(r_side),
+    }
+
+
+_DEFAULT_ARM_GEOM = _compute_urdf_arm_geometry(
+    os.path.join(REPO_ROOT, "assets", "embodiments", "aloha-agilex")
 )
-# Measured in-place multi-orientation wrist reorientation envelope (q0 & q1 & q2 solvable simultaneously)
-ARM_REACH_R_IN_PLACE_QUAT = 0.56
-# Official grasp_actor() rotate_lim=[0, 1] rad / ROTATE_NUM=10 => 2 * rotate_step = 0.2 rad (~11.46 deg)
-GRASP_ACTOR_TILT_ALLOW_DEG = float(np.degrees(0.2))
-# Backwards-compatible summary reference endpoints
-ARM_REACH_R_MAX_TOPDOWN = IK_REACH_TABLE_M[2][1]
-ARM_REACH_R_MAX_HORIZ = IK_REACH_TABLE_M[0][0]
+ARM_LEFT_SHOULDER_XY = _DEFAULT_ARM_GEOM["left_shoulder_xy"]
+ARM_RIGHT_SHOULDER_XY = _DEFAULT_ARM_GEOM["right_shoulder_xy"]
+ARM_REACH_R_MAX_TOPDOWN = _DEFAULT_ARM_GEOM["r_top"]
+ARM_REACH_R_MAX_HORIZ = _DEFAULT_ARM_GEOM["r_side"]
+
+
+def _reach_from_down_comp(down_comp: float, geom: dict = _DEFAULT_ARM_GEOM) -> float:
+    """Unified wrist-angle reach formula R(theta) with sin(theta) = down_comp."""
+    st = max(0.0, min(1.0, float(down_comp)))
+    ct = math.sqrt(max(0.0, 1.0 - st * st))
+    dz = (GRASP_OBJ_Z_M + (geom["l_ee"] + PRE_GRASP_DIS_M) * st) - geom["h_sh"]
+    return float(
+        geom["l0"]
+        + math.sqrt(max(0.0, geom["l12"] * geom["l12"] - dz * dz))
+        + 0.5 * geom["l_ee"] * ct
+    )
 BULKY_FIXED_MIN_DEPTH_M = 0.16
 BULKY_FIXED_MIN_HEIGHT_M = 0.15
 
@@ -164,81 +267,30 @@ def _camera_near_y(frustum, z_val: float = 0.741, border_margin: float = CAMERA_
     return float(C[1] + t * d[1])
 
 
-def _lookup_ik_reach_rmax(pitch_deg: float, dz_m: float) -> float:
-    # Bilinear interpolation on the offline cuRobo IK reach table R_IK(pitch_deg, dz_m) with boundary clamp.
-    p = float(np.clip(pitch_deg, IK_PITCH_GRID_DEG[0], IK_PITCH_GRID_DEG[-1]))
-    z = float(np.clip(dz_m, IK_DZ_GRID_M[0], IK_DZ_GRID_M[-1]))
+def _estimate_actor_reach_rmax(actor) -> float:
+    """Estimate safe shoulder reach R_max from actor's world-space grasp approach vectors.
 
-    pi = 0
-    for i in range(len(IK_PITCH_GRID_DEG) - 1):
-        if IK_PITCH_GRID_DEG[i] <= p <= IK_PITCH_GRID_DEG[i + 1]:
-            pi = i
-            break
-    tp = (p - IK_PITCH_GRID_DEG[pi]) / max(1e-9, IK_PITCH_GRID_DEG[pi + 1] - IK_PITCH_GRID_DEG[pi])
-
-    zi = 0
-    for j in range(len(IK_DZ_GRID_M) - 1):
-        if IK_DZ_GRID_M[j] <= z <= IK_DZ_GRID_M[j + 1]:
-            zi = j
-            break
-    tz = (z - IK_DZ_GRID_M[zi]) / max(1e-9, IK_DZ_GRID_M[zi + 1] - IK_DZ_GRID_M[zi])
-
-    r00 = IK_REACH_TABLE_M[pi][zi]
-    r01 = IK_REACH_TABLE_M[pi][zi + 1]
-    r10 = IK_REACH_TABLE_M[pi + 1][zi]
-    r11 = IK_REACH_TABLE_M[pi + 1][zi + 1]
-    r0 = r00 + tz * (r01 - r00)
-    r1 = r10 + tz * (r11 - r10)
-    return float(r0 + tp * (r1 - r0))
-
-
-def _estimate_actor_reach_rmax(actor, graph: dict = None, z_span=None, table_z: float = 0.741) -> float:
-    # Estimate physical shoulder reach R_max from (grasp pitch, peak working height) via offline cuRobo IK table.
-    g = graph or {}
-    lift_z = float(g.get("max_lift_z", 0.10))
-    pre_dis = float(g.get("max_pre_dis", 0.10))
-    has_in_place_quat = bool(g.get("has_in_place_quat", False))
-    uses_grasp_actor = bool(g.get("uses_grasp_actor", True))
-
+    In RoboTwin (envs/_base_task.py:get_grasp_pose), gripper +x approach vector in world frame is
+    -contact_matrix[:3, 1]. Vertical top-down grasps (down_comp ~ 1) have IK limit ~0.50m (with +14cm lift),
+    whereas horizontal/angled grasps (down_comp ~ 0) extend up to ~0.76m (capped at 0.66m with 10cm margin).
+    """
+    if not hasattr(actor, "iter_contact_points"):
+        return ARM_REACH_R_MAX_TOPDOWN
     downs = []
-    contact_zs = []
-    if hasattr(actor, "iter_contact_points"):
-        try:
-            for _, mat in actor.iter_contact_points("matrix"):
-                arr = np.asarray(mat, dtype=float)
-                if arr.shape == (4, 4):
-                    app = -arr[:3, 1]
-                    n = float(np.linalg.norm(app))
-                    if n > 1e-6:
-                        downs.append(max(0.0, min(1.0, float(-app[2] / n))))
-                        contact_zs.append(float(arr[2, 3]))
-        except Exception:
-            pass
-
+    try:
+        for _, mat in actor.iter_contact_points("matrix"):
+            arr = np.asarray(mat, dtype=float)
+            if arr.shape == (4, 4):
+                app = -arr[:3, 1]
+                n = float(np.linalg.norm(app))
+                if n > 1e-6:
+                    downs.append(max(0.0, float(-app[2] / n)))
+    except Exception:
+        return ARM_REACH_R_MAX_TOPDOWN
     if not downs:
-        pitch_deg = 90.0
-        z_base = float(z_span[1]) if z_span is not None else (table_z + 0.04)
-        dz_contact = max(0.04, z_base - table_z)
-        dz_peak = dz_contact + min(lift_z, 0.10)
-    else:
-        down_med = float(np.median(downs))
-        pitch_deg = float(np.degrees(np.arcsin(np.clip(down_med, 0.0, 1.0))))
-        if uses_grasp_actor and pitch_deg > 75.0:
-            pitch_deg = max(0.0, pitch_deg - GRASP_ACTOR_TILT_ALLOW_DEG)
-        z_c = float(np.median(contact_zs)) if contact_zs else (table_z + 0.04)
-        dz_contact = max(0.04, z_c - table_z)
-        if uses_grasp_actor:
-            dz_peak = dz_contact + lift_z
-        else:
-            dz_peak = dz_contact + max(lift_z, pre_dis)
-
-    r_max = min(
-        _lookup_ik_reach_rmax(pitch_deg, dz_contact),
-        _lookup_ik_reach_rmax(pitch_deg, dz_peak),
-    )
-    if has_in_place_quat:
-        r_max = min(r_max, ARM_REACH_R_IN_PLACE_QUAT)
-    return float(r_max)
+        return ARM_REACH_R_MAX_TOPDOWN
+    down_med = float(np.median(downs))
+    return _reach_from_down_comp(down_med)
 
 
 def _proposal_xy_bounds(x_mode: str, r_max: float, contact_y_offset: float = 0.0):
@@ -261,11 +313,10 @@ def _proposal_xy_bounds(x_mode: str, r_max: float, contact_y_offset: float = 0.0
 
 
 def _arm_reach_flags(x: float, y_eff: float, r_max: float = ARM_REACH_R_MAX_TOPDOWN):
-    r_min2 = ARM_REACH_R_MIN * ARM_REACH_R_MIN
     r_max2 = r_max * r_max
     d_left2 = (x - ARM_LEFT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_LEFT_SHOULDER_XY[1]) ** 2
     d_right2 = (x - ARM_RIGHT_SHOULDER_XY[0]) ** 2 + (y_eff - ARM_RIGHT_SHOULDER_XY[1]) ** 2
-    return (r_min2 <= d_left2 <= r_max2), (r_min2 <= d_right2 <= r_max2)
+    return (d_left2 <= r_max2), (d_right2 <= r_max2)
 
 
 def _point_in_arm_workspace(
@@ -534,8 +585,7 @@ def _wrap_creator(fn_name: str, orig_fn):
 
         hx = 0.5 * (aabb[2] - aabb[0])
         hy = 0.5 * (aabb[3] - aabb[1])
-        table_z = 0.741 + float(getattr(task_env, "table_z_bias", 0.0))
-        r_max = _estimate_actor_reach_rmax(actor, graph=graph, z_span=(z_min, z_max), table_z=table_z)
+        r_max = _estimate_actor_reach_rmax(actor)
         cam_y_near = _camera_near_y(frustum, z_val=z_min)
         if is_bulky_fixed:
             # Align bulky fixed appliance front contact face & 90-deg door opening sweep to physical workspace

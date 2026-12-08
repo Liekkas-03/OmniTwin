@@ -472,7 +472,7 @@ def resolve_effective_config(args, tasks, gpus):
         arm_workspace = {
             "left_shoulder_xy": list(trdr.ARM_LEFT_SHOULDER_XY),
             "right_shoulder_xy": list(trdr.ARM_RIGHT_SHOULDER_XY),
-            "reach_r_min": float(trdr.ARM_REACH_R_MIN),
+            "reach_r_min": float(getattr(trdr, "ARM_REACH_R_MIN", 0.0)),
             "reach_r_max_topdown": float(trdr.ARM_REACH_R_MAX_TOPDOWN),
             "reach_r_max_horiz": float(trdr.ARM_REACH_R_MAX_HORIZ),
             "midline_margin": float(trdr.ARM_MIDLINE_MARGIN),

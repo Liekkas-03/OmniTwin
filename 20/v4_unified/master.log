@@ -1,0 +1,36 @@
+[ARCHIVE] Top-20 Ours v4_unified (URDF unified R(theta), TA & Clutter 20/20 win, Clean +11, with lift_pot)
+| Task | Tries | UnStable | Valid | GenOK | Clean | ColGen | JFail | OtherErr | PFAIL | ChkFail | Valid Gen% | Valid Clean% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| beat_block_hammer | 100 | 0 | 100 | 97 | 96 | 1 | 0 | 0 | 0 | 3 | 97.0% | 96.0% |
+| blocks_ranking_rgb | 100 | 0 | 100 | 80 | 56 | 24 | 2 | 0 | 0 | 18 | 80.0% | 56.0% |
+| blocks_ranking_size | 100 | 0 | 100 | 81 | 54 | 27 | 1 | 2 | 2 | 14 | 81.0% | 54.0% |
+| click_bell | 100 | 0 | 100 | 99 | 99 | 0 | 0 | 0 | 0 | 1 | 99.0% | 99.0% |
+| handover_mic | 100 | 4 | 96 | 77 | 70 | 7 | 1 | 0 | 2 | 16 | 80.2% | 72.9% |
+| lift_pot | 100 | 0 | 100 | 22 | 15 | 7 | 0 | 12 | 57 | 9 | 22.0% | 15.0% |
+| move_pillbottle_pad | 100 | 0 | 100 | 82 | 79 | 3 | 0 | 0 | 16 | 2 | 82.0% | 79.0% |
+| move_stapler_pad | 100 | 0 | 100 | 89 | 85 | 4 | 0 | 1 | 1 | 9 | 89.0% | 85.0% |
+| open_laptop | 100 | 0 | 100 | 89 | 76 | 13 | 0 | 11 | 0 | 0 | 89.0% | 76.0% |
+| place_a2b_left | 100 | 0 | 100 | 60 | 52 | 8 | 1 | 17 | 22 | 0 | 60.0% | 52.0% |
+| place_empty_cup | 100 | 1 | 99 | 98 | 97 | 1 | 0 | 1 | 0 | 0 | 99.0% | 98.0% |
+| place_fan | 100 | 1 | 99 | 73 | 72 | 1 | 2 | 3 | 14 | 7 | 73.7% | 72.7% |
+| place_mouse_pad | 100 | 0 | 100 | 80 | 80 | 0 | 18 | 0 | 0 | 2 | 80.0% | 80.0% |
+| place_object_stand | 100 | 1 | 99 | 66 | 66 | 0 | 1 | 0 | 32 | 0 | 66.7% | 66.7% |
+| place_phone_stand | 100 | 0 | 100 | 86 | 84 | 2 | 0 | 0 | 0 | 14 | 86.0% | 84.0% |
+| press_stapler | 100 | 0 | 100 | 91 | 90 | 1 | 9 | 0 | 0 | 0 | 91.0% | 90.0% |
+| rotate_qrcode | 100 | 0 | 100 | 84 | 64 | 20 | 3 | 2 | 1 | 10 | 84.0% | 64.0% |
+| stack_blocks_three | 100 | 0 | 100 | 72 | 58 | 14 | 0 | 1 | 23 | 4 | 72.0% | 58.0% |
+| stamp_seal | 100 | 0 | 100 | 93 | 87 | 6 | 1 | 0 | 4 | 2 | 93.0% | 87.0% |
+| turn_switch | 100 | 0 | 100 | 66 | 49 | 17 | 4 | 0 | 27 | 3 | 66.0% | 49.0% |
+| TOTAL | 2000 | 7 | 1993 | 1585 | 1429 | 156 | 43 | 50 | 201 | 114 | 79.5% | 71.7% |
+
+
+
+=== 6-Metric Scene Coverage (subset=clean, active=20/20, eps=1429, missing_layout=0) ===
+| Metric | Macro Avg |
+|---|---:|
+| 1. Target 5cm Grid Cov (cells / cm^2) | 36.10 (902.5 cm^2) |
+| 2. Target Spatial Entropy (bits) | 4.903 |
+| 3. Target Head-Cam Image Cov (%) | 21.31% |
+| 4. Workzone Clutter 5cm Grid Cov (%) | 71.65% |
+| 5. Nearest Clutter d_min (cm) / <10cm (%) | 10.22 cm / 61.9% |
+| 6. Front-Tall Clutter (>=10cm, y<0) Ep% / Mean | 61.5% / 0.83 |

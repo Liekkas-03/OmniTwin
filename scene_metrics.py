@@ -351,7 +351,7 @@ def _compute_task_metrics(task_records: List[dict]) -> Dict[str, Any]:
             role = t["role"]
             c_tbl = _xy_to_cell(t["xy"][0], t["xy"][1])
             role_table_cells.setdefault(role, Counter())
-            if c_tbl is not None:
+            if c_tbl is not None and t.get("in_view", False):
                 role_table_cells[role][c_tbl] += 1
 
             role_img_cells.setdefault(role, set())
